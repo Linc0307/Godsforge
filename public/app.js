@@ -97,20 +97,11 @@
     // Don't rebuild while the host is typing in the box (other players joining or chatting would wipe it).
     const typing = document.activeElement && document.activeElement.id === 'lifeInput';
     if (!typing) {
-      $('#lifeSetting').innerHTML = `<div class="lifeset">${host ? '<button data-life="-5">−5</button><button data-life="-1">−1</button>' : ''}
+      $('#lifeSetting').innerHTML = `<div class="lifeset">
         ${host ? `<input id="lifeInput" type="number" min="1" max="${MAX_START_LIFE}" step="1" value="${life}" title="Type a number and press Enter">` : `<span class="val">${life}</span>`}
-        ${host ? '<button data-life="1">+1</button><button data-life="5">+5</button>' : ''}
         ${L.startLife == null ? '<span class="muted">standard for ' + Math.max(2, L.members.length) + ' players</span>' : (host ? '<button id="stdLife" class="ghost">Use standard</button>' : '<span class="muted">custom</span>')}</div>
-        <p class="hint">${host ? `Type any number from 1 to ${MAX_START_LIFE} and press Enter, or use the buttons. ` : ''}Standard: 30 (2 players), 25 (3), 20 (4). Max life during the game: ${cap}.</p>`;
+        <p class="hint">${host ? `Type any number from 1 to ${MAX_START_LIFE} and press Enter. ` : ''}Standard: 30 (2 players), 25 (3), 20 (4). Max life during the game: ${cap}.</p>`;
       const input = $('#lifeInput');
-      // current value: what's typed in the box if it's valid, otherwise the saved setting
-      const current = () => {
-        const n = input ? Number(input.value) : NaN;
-        return Number.isFinite(n) && n >= 1 && n <= MAX_START_LIFE ? Math.round(n) : life;
-      };
-      $('#lifeSetting').querySelectorAll('[data-life]').forEach((b) => {
-        b.onclick = () => socket.emit('settings', { startLife: Math.min(MAX_START_LIFE, Math.max(1, current() + +b.dataset.life)) });
-      });
       if (input) {
         input.onchange = () => {
           const raw = input.value.trim();
