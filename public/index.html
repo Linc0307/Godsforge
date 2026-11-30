@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Godforge Online</title>
+  <title>Godsforge Online</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
@@ -13,7 +13,7 @@
   <section id="home" class="screen">
     <div class="home-card">
       <div class="sigil">⟡</div>
-      <h1>GODFORGE</h1>
+      <h1>GODSFORGE</h1>
       <p class="tag">Craft Creations and Spells. Be the last one standing.</p>
       <label>Your name <input id="nameInput" maxlength="20" autocomplete="off" placeholder="e.g. Morgan"></label>
       <button id="createBtn" class="primary">Create a new game</button>
@@ -34,6 +34,8 @@
       <button id="copyLinkBtn">Copy invite link</button>
       <h3>Players</h3>
       <ul id="memberList"></ul>
+      <h3>Starting life</h3>
+      <div id="lifeSetting"></div>
       <button id="startBtn" class="primary">Start game</button>
       <p id="lobbyHint" class="hint"></p>
       <button id="leaveBtn" class="ghost">Leave</button>
@@ -57,6 +59,7 @@
 
   <div id="modal" class="hidden"><div id="modalBody"></div></div>
   <div id="toast" class="hidden"></div>
+  <div id="flash" class="hidden"></div>
   <div id="cardTip" class="hidden"></div>
 
   <script src="/socket.io/socket.io.js"></script>

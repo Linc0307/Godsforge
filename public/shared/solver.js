@@ -114,9 +114,10 @@
       const e = empower[i] || 0;
       if (e < 0) return { ok: false, error: 'Invalid empower amount.' };
       if (e > 0) {
-        const kind = SPELL_EMPOWER[sel[i]];
-        if (!kind) return { ok: false, error: BY_KEY[sel[i]].name + ' cannot be empowered when played.' };
-        if (kind === 'even' && e % 2) return { ok: false, error: 'Elemental Storm must be empowered with an even number of Veilstones.' };
+        const rule = SPELL_EMPOWER[sel[i]];
+        if (!rule) return { ok: false, error: BY_KEY[sel[i]].name + ' cannot be empowered when played.' };
+        if (rule.even && e % 2) return { ok: false, error: BY_KEY[sel[i]].name + ' must be empowered with an even number of Veilstones.' };
+        if (rule.max != null && e > rule.max) return { ok: false, error: `${BY_KEY[sel[i]].name} can be empowered with at most ${rule.max} extra Veilstones.` };
       }
       empowerTotal += e;
     }

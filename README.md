@@ -1,4 +1,4 @@
-# Godforge Online
+# Godsforge Online
 
 An online version of your dice-and-card game. You can play with 2–4 friends, each in their own browser. The server enforces every rule: dice, costs, Veilstones, Reveal effects, attacks and eliminations. Nobody has to track anything by hand.
 
@@ -6,14 +6,18 @@ An online version of your dice-and-card game. You can play with 2–4 friends, e
 
 1. One person opens the site, types their name and clicks **Create a new game**. They get a 4-letter code.
 2. Everyone else opens the same site, enters the code (or uses the **Copy invite link** button) and joins.
-3. The host clicks **Start game**. Seats are shuffled, and each player attacks the next player in seat order. The screen shows who attacks whom.
+3. In the lobby, the host can change everyone's **starting life**. The default is standard: 30 for 2 players, 25 for 3, 20 for 4. Life can't go above 30, or above the starting life if that's higher.
+4. The host clicks **Start game**. Seats are shuffled, and each player attacks the next player in seat order. The screen shows who attacks whom.
 
 During the game:
 
+- **Upkeep:** you draw up to your hand size first, then choose 0–2 cards to discard, then draw back up. In the first round there's an extra step before that: you can throw back any cards with a Godstone or Veilstone cost and draw replacements, once. Each player moves on to their own Forge Roll as soon as they finish Upkeep, without waiting for anyone else.
+- **Ready / Unready:** once you lock in your Forge Roll choice or your attack choices, you can click **Unready** to change them until everyone is ready. When someone readies up, a "*Name* is ready" message flashes for a second on the screen of anyone who isn't ready yet.
 - **Forge Roll:** click a die to re-roll it (two re-rolls). Then click the cards you want to craft. The game works out the best way to pay automatically. It uses Etherium, Veilstone shifts, Jade Clover, Veil Harp and Philosopher's Stone, and collects Veilstones from leftover dice. Each die shows the job it's doing.
 - **Attack:** first you choose your attack options. Then you see exactly what damage is coming at you, with a preview of your resulting life, before you choose prevention empowers or sacrifices.
 - If someone's browser closes, they can reopen the link and they're right back in. Their seat is remembered in that browser.
 - The **Fix table** button lets the host correct a life or Veilstone total. Every fix is written to the log. The host can also concede on behalf of a player who left for good.
+- **End room** (host only) gives two options. **Start a new room with everyone** moves all players into a fresh lobby with a new code, keeping the settings. **Close the room for everyone** sends everyone back to the title screen. At the end of a game, the host can also pick **Rematch** or **New room**.
 
 ## Do I need to host it? Yes — pick one option
 
@@ -54,12 +58,14 @@ Notes on the free tier: it goes to sleep after a while with no visitors, so the 
 These follow the rulebook. Where it was silent or a card was hidden in the photos, these choices were made (several were confirmed by you):
 
 - **Ruination:** at the end of the round, destroy two Creations.
+- **Crystal Barrier:** prevents 15 damage.
+- **Empowering spells:** Fireball, Earthquake and Elemental Storm can take at most 4 extra Veilstones, so Elemental Storm can go up to +10. Drain Life can take any number. Each one gives +1 life with no limit, but the attack bonus stops at +4.
 - **Destroy effects are optional.** This covers Shatter, Nature's Revenge, Ruination, Banish and Topaz Basilisk. Spellbind is optional too.
 - **The 7 extra endgame damage can't be prevented.** It applies to every remaining player in every Attack phase after the round of the first elimination.
 - **The Veilstone supply is unlimited.**
 - **Attack phase order:** everyone first makes their attack choices at once (Mischievous Imp mode, Weal or Woe, Divine Wrath's "pay 3 to hit all opponents", sacrificing Lightning Sword). Imp steals happen, Chaos Rings roll, then everyone sees their incoming damage and chooses prevention empowers, sacrifices and life empowers (Veil Harp, Regeneration Orb). It all resolves at once. This matches the rulebook's sacrifice example, where you know the damage before you sacrifice.
 - **Playing more than one card:** select all the cards at once during the Forge Roll. Spawn of Flame, Channel Veilstones and Weal or Woe each allow one more paid card. Dimension Door makes up to two cards without Godstone costs free, and they can still be empowered. A card played for free by Winds of Fate can't be empowered. Its "play another card" text does nothing because the Forge Roll is over. If that card is Dimension Door, you pick up to two more cards from your hand to play free.
-- **First Upkeep:** discard up to two cards, plus any number of cards with a Veilstone or Godstone cost.
+- **Upkeep order:** draw first, then discard 0–2, then draw back up. In the first round, the Godstone/Veilstone throw-back comes first and happens only once: replacements that also have those costs are kept.
 - **Doppelganger:** you choose what to copy after all other cards are revealed, including Winds of Fate's free card. The copied Reveal effects then happen. It stays a copy until it leaves play.
 - **Philosopher's Stone:** if you don't use it to set a die, you automatically get its Veilstone, including when you craft nothing.
 - **Shadow Gorgon** blocks every life gain for the rest of the round it's revealed, including other Reveal effects that happen at the same moment.

@@ -173,3 +173,10 @@ h1, h2, h3, .cinzel { font-family: Cinzel, Georgia, serif; letter-spacing: .06em
 #toast.info { background: #1f2f22; color: #c8f0cf; border-color: #3c6b45; }
 .winner { text-align: center; padding: 20px; }
 .winner .big { font-family: Cinzel, serif; font-size: 30px; color: var(--gold2); }
+
+/* ready flash */
+#flash { position: fixed; top: 38%; left: 50%; transform: translate(-50%, -50%); background: #0b0a1099; color: #fff; padding: 18px 30px; border-radius: 14px; font-family: Cinzel, Georgia, serif; font-size: 24px; letter-spacing: .05em; pointer-events: none; z-index: 70; border: 1px solid #d9b45a88; animation: flashfade 1s ease forwards; text-align: center; }
+@keyframes flashfade { 0% { opacity: 0; } 12% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+.lifeset { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lifeset .val { font-family: Cinzel, Georgia, serif; font-size: 22px; min-width: 40px; text-align: center; color: var(--gold2); }
+.lockbox { background: #16251a; border: 1px solid #3c6b45; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }

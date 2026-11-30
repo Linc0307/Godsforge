@@ -24,7 +24,31 @@
     history.replaceState(null, '', '?room=' + d.code);
   });
   socket.on('left', () => { session = null; localStorage.removeItem('gf_session'); S = null; history.replaceState(null, '', location.pathname); render(); });
-  socket.on('state', (d) => { S = d; render(); });
+  socket.on('state', (d) => { const prev = S; S = d; readyFlash(prev, d); render(); });
+  socket.on('roomClosed', (m) => { session = null; localStorage.removeItem('gf_session'); S = null; history.replaceState(null, '', location.pathname); $('#modal').classList.add('hidden'); render(); toast(m, true); });
+  socket.on('info', (m) => toast(m, true));
+
+  // Flash "X is ready" for 1 second on the screens of players who aren't ready yet.
+  function readyFlash(prev, cur) {
+    if (!prev || !prev.game || !cur || !cur.game || cur.game.over) return;
+    if (prev.lobby.code !== cur.lobby.code) return;
+    const myPrompt = cur.game.me && cur.game.me.prompt;
+    const meObj = cur.game.players.find((p) => cur.game.me && p.id === cur.game.me.id);
+    if (!meObj || !meObj.alive || !myPrompt || myPrompt.ready) return;
+    const names = [];
+    for (const p of cur.game.players) {
+      if (p.id === meObj.id) continue;
+      const before = prev.game.players.find((x) => x.id === p.id);
+      if (p.ready && before && !before.ready) names.push(p.name);
+    }
+    if (!names.length) return;
+    const el = $('#flash');
+    el.textContent = names.length === 1 ? `${names[0]} is ready` : `${names.join(' & ')} are ready`;
+    el.classList.remove('hidden');
+    el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
+    clearTimeout(readyFlash.tm);
+    readyFlash.tm = setTimeout(() => el.classList.add('hidden'), 1000);
+  }
   socket.on('errorMsg', (m) => {
     if (!S && session && /No game/.test(m)) { session = null; localStorage.removeItem('gf_session'); }
     toast(m);
@@ -67,6 +91,16 @@
     const host = L.hostId === L.meId;
     $('#startBtn').classList.toggle('hidden', !host);
     $('#startBtn').disabled = L.members.length < 2;
+    const life = L.startLife == null ? L.standardLife : L.startLife;
+    const cap = Math.max(30, life);
+    $('#lifeSetting').innerHTML = `<div class="lifeset">${host ? '<button data-life="-5">−5</button><button data-life="-1">−1</button>' : ''}
+      <span class="val">${life}</span>${host ? '<button data-life="1">+1</button><button data-life="5">+5</button>' : ''}
+      ${L.startLife == null ? '<span class="muted">standard for ' + Math.max(2, L.members.length) + ' players</span>' : (host ? '<button id="stdLife" class="ghost">Use standard</button>' : '<span class="muted">custom</span>')}</div>
+      <p class="hint">Standard: 30 (2 players), 25 (3), 20 (4). Max life during the game: ${cap}.</p>`;
+    $('#lifeSetting').querySelectorAll('[data-life]').forEach((b) => {
+      b.onclick = () => socket.emit('settings', { startLife: Math.min(99, Math.max(1, life + +b.dataset.life)) });
+    });
+    if ($('#stdLife')) $('#stdLife').onclick = () => socket.emit('settings', { startLife: null });
     $('#lobbyHint').textContent = host
       ? (L.members.length < 2 ? 'Waiting for at least one more player to join…' : `Ready with ${L.members.length} players. Seats are shuffled when the game starts.`)
       : 'Waiting for the host to start the game…';
@@ -141,7 +175,7 @@
     const host = S.lobby.hostId === S.lobby.meId;
     $('#topbar').innerHTML = `
       <span class="round">Round ${G.round}</span>
-      <span class="phases">${PHASES.map(([k, n]) => `<span class="${G.phase === k ? 'on' : ''}">${n}</span>`).join('')}</span>
+      <span class="phases">${PHASES.map(([k, n]) => `<span class="${phaseOn(G, me, k) ? 'on' : ''}">${n}</span>`).join('')}</span>
       <span class="chip">${G.direction === 1 ? 'Attacks go in seat order' : '⇄ Attacks reversed this round'}</span>
       <span class="chip">Fate Deck ${G.deckCount} · Discard ${G.discardCount}</span>
       ${G.extraDamage ? '<span class="chip warn">+7 damage to everyone each Attack</span>' : ''}
@@ -149,10 +183,11 @@
       <span class="spacer"></span>
       <span class="chip">Room ${esc(S.lobby.code)}</span>
       <button id="rulesBtn">Rules</button>
-      ${host ? '<button id="fixBtn">Fix table</button>' : ''}
+      ${host ? '<button id="fixBtn">Fix table</button><button id="endRoomBtn" class="danger">End room</button>' : ''}
       ${me && me.alive && !G.over && !me.conceded ? '<button id="concedeBtn" class="danger">Concede</button>' : ''}`;
     $('#rulesBtn').onclick = showRules;
     if ($('#fixBtn')) $('#fixBtn').onclick = showFix;
+    if ($('#endRoomBtn')) $('#endRoomBtn').onclick = showEndRoom;
     if ($('#concedeBtn')) $('#concedeBtn').onclick = () => { if (confirm('Concede this game? You will be eliminated at the next Attack phase.')) socket.emit('concede'); };
 
     // opponents in turn order after me
@@ -172,6 +207,12 @@
     renderSide(G);
   }
 
+  // During Upkeep/Forge each player moves at their own pace: highlight your own stage.
+  function phaseOn(G, me, k) {
+    if ((G.phase === 'upkeep' || G.phase === 'forge') && me && me.alive && me.stage) return me.stage === k;
+    return G.phase === k;
+  }
+
   function resetUi(pr) {
     ui.promptId = pr ? pr.id : null;
     ui.sel = []; ui.empower = {}; ui.take = {}; ui.picks = [];
@@ -182,7 +223,9 @@
   function statusOf(p, G) {
     if (!p.alive) return '<span class="status">☠ eliminated</span>';
     if (G.over) return '';
-    if (G.phase === 'forge' && p.forge) return p.forge.committed ? '<span class="status ready">✓ ready</span>' : '<span class="status waiting">forging…</span>';
+    if (p.stage === 'upkeep') return '<span class="status waiting">upkeep…</span>';
+    if (p.ready) return '<span class="status ready">✓ ready</span>';
+    if (p.stage === 'forge' && p.forge) return p.forge.committed ? '<span class="status ready">✓ ready</span>' : '<span class="status waiting">forging…</span>';
     return p.waiting ? '<span class="status waiting">deciding…</span>' : '';
   }
   function nameOf(G, id) { const p = G.players.find((x) => x.id === id); return p ? esc(p.name) : '?'; }
@@ -199,7 +242,7 @@
   function playerPanel(p, G, me) {
     const isTarget = me && me.target === p.id && me.alive;
     let dice = '';
-    if (G.phase === 'forge' && p.forge && p.alive) dice = `<div class="dice">${p.forge.dice.map((v) => dieHTML(v, { small: true })).join('')}<span class="muted" style="font-size:11px">${p.forge.rerolls} re-roll${p.forge.rerolls === 1 ? '' : 's'} left</span></div>`;
+    if ((G.phase === 'forge' || G.phase === 'upkeep') && p.forge && p.alive) dice = `<div class="dice">${p.forge.dice.map((v) => dieHTML(v, { small: true })).join('')}<span class="muted" style="font-size:11px">${p.forge.rerolls} re-roll${p.forge.rerolls === 1 ? '' : 's'} left</span></div>`;
     return `<div class="pp ${p.alive ? '' : 'dead'} ${isTarget ? 'target' : ''}" style="--pc:${p.color}">
       <div class="pp-head">
         <span class="pp-name" style="color:${p.color}">${esc(p.name)}</span>${isTarget ? '<span class="chip warn">your target</span>' : ''}
@@ -217,16 +260,16 @@
   function myPanel(me, G, pr) {
     const tgt = me.target ? G.players.find((x) => x.id === me.target) : null;
     const attacker = G.players.find((x) => x.target === me.id && x.alive);
-    const handInteractive = pr && (pr.type === 'forge' || (pr.type === 'pickCards' && !pr.cardsData));
+    const handInteractive = pr && ((pr.type === 'forge' && !pr.ready) || (pr.type === 'pickCards' && !pr.cardsData));
     const handCards = G.me.hand.map((c) => {
       let o = {};
-      if (pr && pr.type === 'forge' && !me.forge.committed) {
+      if (pr && pr.type === 'forge' && !pr.ready) {
         const idx = ui.sel.indexOf(c.uid);
         o = { cls: 'clickable' + (idx >= 0 ? ' sel' : ''), badge: idx >= 0 ? (ui.sel.length > 1 ? idx + 1 : '✓') : '', ok: forgeAffordable(c, me, pr) };
       } else if (pr && pr.type === 'pickCards' && !pr.cardsData) {
         const allowed = pr.cards.includes(c.uid);
         const sel = ui.picks.includes(c.uid);
-        o = { cls: (allowed ? 'clickable' : 'dim') + (sel ? ' sel' : '') + ((pr.special || []).includes(c.uid) ? ' special' : ''), badge: sel ? '✓' : '' };
+        o = { cls: (allowed ? 'clickable' : 'dim') + (sel ? ' sel' : ''), badge: sel ? '✓' : '' };
       }
       o.attrs = `data-uid="${c.uid}"`;
       return cardHTML(c.key, o);
@@ -262,7 +305,7 @@
     hand.querySelectorAll('.card[data-uid]').forEach((el) => {
       el.onclick = () => {
         const uid = el.dataset.uid;
-        if (pr.type === 'forge' && !me.forge.committed) {
+        if (pr.type === 'forge' && !pr.ready) {
           const i = ui.sel.indexOf(uid);
           if (i >= 0) ui.sel.splice(i, 1); else ui.sel.push(uid);
           renderGame();
@@ -276,10 +319,8 @@
   function togglePick(uid, pr) {
     const i = ui.picks.indexOf(uid);
     if (i >= 0) { ui.picks.splice(i, 1); return; }
-    const special = pr.special || [];
-    const normal = ui.picks.filter((u) => !special.includes(u)).length;
-    if (!special.includes(uid) && normal >= pr.max) {
-      if (pr.max === 1) { ui.picks = ui.picks.filter((u) => special.includes(u)); ui.picks.push(uid); }
+    if (ui.picks.length >= pr.max) {
+      if (pr.max === 1) ui.picks = [uid];
       else toast(`You can pick at most ${pr.max}.`);
       return;
     }
@@ -296,8 +337,9 @@
       const host = S.lobby.hostId === S.lobby.meId;
       el.innerHTML = `<div class="winner"><div class="big">${w.length === 1 ? `🏆 ${w[0]} wins!` : `Tie: ${w.join(' & ')}`}</div>
         <p class="muted">${w.length > 1 ? 'The rulebook says tied players play another round — start a rematch to settle it.' : 'Good game!'}</p>
-        ${host ? '<button class="primary" id="rematchBtn">Rematch (same players)</button>' : '<p class="muted">The host can start a rematch.</p>'}</div>`;
+        ${host ? '<div class="btnrow" style="justify-content:center"><button class="primary" id="rematchBtn">Rematch (same players)</button><button id="newRoomBtn">New room (change settings)</button></div>' : '<p class="muted">The host can start a rematch.</p>'}</div>`;
       if ($('#rematchBtn')) $('#rematchBtn').onclick = () => socket.emit('start');
+      if ($('#newRoomBtn')) $('#newRoomBtn').onclick = () => socket.emit('endRoom', { mode: 'new' });
       return;
     }
     if (G.phase === 'error') {
@@ -310,11 +352,22 @@
       const msg = me && !me.alive ? 'You have been eliminated — you can keep watching the game.' : waiting.length ? `Waiting for ${waiting.join(', ')}…` : 'Resolving…';
       let extra = '';
       if (G.lastAttack && G.lastAttack.round === G.round && ['attack', 'end'].includes(G.phase)) extra = attackSummary(G);
-      else if (G.phase === 'forge' && me && me.forge && me.forge.committed) extra = `<p class="sub">Locked in: <b>${G.me.commit === 'pass' ? 'craft nothing, take 4 Veilstones' : esc(G.me.commit || '')}</b>. Cards are revealed when everyone is ready.</p>`;
+
       el.innerHTML = `<h2>${PHASES.find((x) => x[0] === G.phase) ? PHASES.find((x) => x[0] === G.phase)[1] : 'Game'}</h2><p class="sub">${msg}</p>${extra}`;
       return;
     }
     const head = `<h2>${esc(pr.title)}</h2>${pr.text ? `<p class="sub">${fmt(pr.text)}</p>` : ''}`;
+    if (pr.ready) {
+      const waiting = G.players.filter((p) => p.alive && p.id !== me.id && (p.waiting || p.stage === 'upkeep')).map((p) => esc(p.name));
+      const what = pr.type === 'forge'
+        ? (G.me.commit === 'pass' ? 'Craft nothing and take 4 Veilstones' : `Craft <b>${esc(G.me.commit || '')}</b>`)
+        : 'Your choices are locked in';
+      el.innerHTML = `<h2>${esc(pr.title)}</h2><div class="lockbox"><div>✓ Ready — ${what}.</div>
+        <div class="muted">${waiting.length ? `Waiting for ${waiting.join(', ')}…` : 'Everyone is ready…'} You can change your mind until everyone is ready.</div>
+        <div class="btnrow"><button id="unreadyBtn">Unready</button></div></div>`;
+      $('#unreadyBtn').onclick = () => socket.emit('unready');
+      return;
+    }
     if (pr.type === 'forge') return renderForge(el, G, me, pr, head);
     if (pr.type === 'pickCards') return renderPickCards(el, G, me, pr, head);
     if (pr.type === 'choice') {
@@ -368,8 +421,9 @@
       return;
     }
     const n = ui.picks.length;
-    const label = pr.title.startsWith('Upkeep') ? (n ? `Discard ${plural(n, 'card')}` : 'Keep my hand') : (n ? `Play ${plural(n, 'card')}` : 'Play nothing');
-    el.innerHTML = head + `<p class="sub">Click cards in your hand below.${(pr.special || []).length ? ' Cards outlined in teal have a Veilstone or Godstone cost and don’t count toward the limit this round.' : ''}</p>
+    const discarding = pr.title.startsWith('Upkeep') || pr.title.startsWith('First round');
+    const label = discarding ? (n ? `Discard ${plural(n, 'card')}` : 'Keep my hand') : (n ? `Play ${plural(n, 'card')}` : 'Play nothing');
+    el.innerHTML = head + `<p class="sub">Click cards in your hand below${pr.cards.length < G.me.hand.length ? ' (only the highlighted ones can be picked)' : ''}.</p>
       <div class="btnrow"><button class="primary" id="okBtn" ${n < (pr.min || 0) ? 'disabled' : ''}>${label}</button></div>`;
     $('#okBtn').onclick = () => send({ uids: ui.picks });
   }
@@ -418,8 +472,8 @@
         <div>Veilstones: ${me.veil} → <b>${plan.net}</b>${parts.length ? ` <span class="muted">(${parts.join(', ')})</span>` : ''}</div></div>`;
     }
     const empRows = sel.filter((u) => SPELL_EMPOWER[handCard(u).key]).map((u) => {
-      const k = handCard(u).key; const step = SPELL_EMPOWER[k] === 'even' ? 2 : 1;
-      const desc = { fireball: '+2 attack each', earthquake: '+2 attack each', drain_life: '+1 attack & +1 life each', elemental_storm: '+5 attack per 2' }[k];
+      const k = handCard(u).key; const rule = SPELL_EMPOWER[k]; const step = rule.even ? 2 : 1;
+      const desc = { fireball: '+2 attack each, max 4', earthquake: '+2 attack each, max 4', drain_life: '+1 life each, no limit; +1 attack each up to +4', elemental_storm: '+5 attack per 2, max 4' }[k];
       return `<div class="formrow"><span style="flex:1">Empower <b>${BY_KEY[k].name}</b> with extra Veilstones <span class="muted">(${desc})</span></span>
         <span class="stepper"><button data-emp="${u}" data-d="${-step}">−</button><b>${ui.empower[u] || 0}</b>${gem}<button data-emp="${u}" data-d="${step}">+</button></span></div>`;
     }).join('');
@@ -444,7 +498,12 @@
       };
     });
     el.querySelectorAll('[data-emp]').forEach((b) => {
-      b.onclick = () => { const u = b.dataset.emp; ui.empower[u] = Math.max(0, (ui.empower[u] || 0) + +b.dataset.d); renderGame(); };
+      b.onclick = () => {
+        const u = b.dataset.emp; const rule = SPELL_EMPOWER[handCard(u).key];
+        let v = Math.max(0, (ui.empower[u] || 0) + +b.dataset.d);
+        if (rule.max != null) v = Math.min(rule.max, v);
+        ui.empower[u] = v; renderGame();
+      };
     });
     $('#craftBtn').onclick = () => send({ cards: sel, empower: emp });
     $('#passBtn').onclick = () => { if (!sel.length || confirm('Craft nothing this round and take 4 Veilstones?')) send({ pass: true }); };
@@ -465,7 +524,7 @@
       const pre = Math.max(0, I.creationDmg - air) + I.spellDmg;
       const taken = Math.max(0, pre - gen) + I.unpreventable;
       const gain = I.noLifeGain ? 0 : I.gains + life;
-      let after = Math.min(30, I.life - taken + gain);
+      let after = Math.min(G.maxLife || 30, I.life - taken + gain);
       let heart = false;
       if (after < 1 && I.hasHeart) { after = 1; heart = true; }
       info = `<div class="incoming"><b>Incoming:</b> ${I.lines.length ? '<br>' + I.lines.map(esc).join('<br>') : ' nothing'}
@@ -521,9 +580,9 @@
 
   function showRules() {
     modal(`<h2>Quick rules</h2>
-      <p>Everyone acts at the same time in each phase. You attack the next player in seat order (shown as “attacks →”). Last one standing wins. Life can’t go above 30.</p>
-      <p><b>1. Upkeep</b> — discard up to 2 cards, draw back up to your hand size (4, +1 for each Volcanic Sphinx / Mythril Armor). “Each Upkeep” effects happen.</p>
-      <p><b>2. Forge Roll</b> — roll 4 dice; you may re-roll twice (one die twice, or two dice once). Pick the card(s) to craft — the game finds the best way to pay automatically, including Veilstone shifts. Or craft nothing and take 4 ${gem}.</p>
+      <p>Everyone acts at the same time in each phase. You attack the next player in seat order (shown as “attacks →”). Last one standing wins. Life can’t go above ${S.game ? S.game.maxLife : 30}.</p>
+      <p><b>1. Upkeep</b> — draw up to your hand size (4, +1 for each Volcanic Sphinx / Mythril Armor), then discard up to 2 cards and draw back up. First round only: before that, you may throw back any cards with a Godstone or Veilstone cost for replacements. “Each Upkeep” effects happen. As soon as you finish your Upkeep you go straight to your Forge Roll.</p>
+      <p><b>2. Forge Roll</b> — roll 4 dice; you may re-roll twice (one die twice, or two dice once). Pick the card(s) to craft — the game finds the best way to pay automatically, including Veilstone shifts. Or craft nothing and take 4 ${gem}. You can Unready to change your mind until everyone is ready. Spell empowering: Fireball, Earthquake and Elemental Storm take at most 4 extra ${gem}; Drain Life takes any amount (life keeps growing, the attack bonus stops at +4).</p>
       <p><b>3. Reveal</b> — everyone’s cards flip over; Reveal effects (👁) happen. Leftover dice give Veilstones.</p>
       <p><b>4. Attack</b> — first choose attack options (Imp, Weal or Woe, Divine Wrath, Lightning Sword), then see the damage coming at you and choose empowers/sacrifices to defend. Everything resolves at once. After the first elimination, everyone takes 7 extra unpreventable damage every Attack phase; the player who was targeting an eliminated player gets 3 ${gem}.</p>
       <p><b>End of round</b> — destroy effects (all optional), then Spellbind, then Spells are discarded.</p>
@@ -539,7 +598,15 @@
         <tr><td>${dieHTML(6, { small: true })}</td><td>Leftover 6s, leftover dice adding to exactly 6, and leftover 1s each give a Veilstone.</td></tr>
         <tr><td>${gem}</td><td>Veilstones: shift a die up/down 1 (not to 1, not above 6), pay ${gem} costs, or empower cards.</td></tr>
       </table>
-      <p class="muted">House rulings used: destroy effects are optional; the 7 endgame damage can’t be prevented; the Veilstone supply is unlimited; Ruination destroys two Creations.</p>`);
+      <p class="muted">House rulings used: destroy effects are optional; the 7 endgame damage can’t be prevented; the Veilstone supply is unlimited; Ruination destroys two Creations; Crystal Barrier prevents 15.</p>`);
+  }
+
+  function showEndRoom() {
+    modal(`<h2>End room</h2><p>This ends the current game for everyone.</p>
+      <div class="btnrow"><button class="primary" id="erNew">Start a new room with everyone</button><button class="danger" id="erClose">Close the room for everyone</button></div>
+      <p class="muted">“New room” moves all players into a fresh lobby with a new code, where you can change settings like starting life and start again.</p>`);
+    $('#erNew').onclick = () => { socket.emit('endRoom', { mode: 'new' }); $('#modal').classList.add('hidden'); };
+    $('#erClose').onclick = () => { if (confirm('Close the room? Everyone returns to the title screen.')) { socket.emit('endRoom', { mode: 'close' }); $('#modal').classList.add('hidden'); } };
   }
 
   function showFix() {

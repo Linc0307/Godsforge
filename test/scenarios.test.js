@@ -6,12 +6,13 @@ let fails = 0, uid = 0;
 function check(name, cond, extra) { if (!cond) fails++; console.log((cond ? 'PASS ' : 'FAIL ') + name + (cond || extra === undefined ? '' : '  → ' + JSON.stringify(extra))); }
 
 // responder(prompt, player, game) returns an answer
-function mk(n, responder, lives) {
+function mk(n, responder, lives, opts) {
   responder = responder || (() => null);
   const seats = Array.from({ length: n }, (_, i) => ({ id: 'p' + i, name: 'P' + i }));
   let g;
   const act = () => {
     for (const [pid, pe] of [...g.pending.entries()]) {
+      if (pe.ready) continue;
       const pr = pe.prompt; const p = g.p(pid);
       let a = responder(pr, p, g);
       if (a == null) a = pr.type === 'form' ? { values: {} } : pr.type === 'pickCreations' ? { uids: [] } : pr.type === 'pickCards' ? { uids: pr.min ? [(pr.cardsData || [])[0].uid] : [] } : pr.type === 'choice' ? { value: pr.default } : { pass: true };
@@ -19,7 +20,7 @@ function mk(n, responder, lives) {
       if (err) { console.log('answer error', pr.title, err); g.answer(pid, pr.id, { values: {}, uids: [], value: pr.default, pass: true }); }
     }
   };
-  g = new Game(seats, { onUpdate: () => setImmediate(act) }, () => 0.999); // no seat shuffle surprises: rng .999 keeps order
+  g = new Game(seats, { onUpdate: () => setImmediate(act) }, () => 0.999, opts); // no seat shuffle surprises: rng .999 keeps order
   g.players.sort((a, b) => a.id.localeCompare(b.id)).forEach((p, i) => { p.seat = i; });
   if (lives) g.players.forEach((p, i) => { p.life = lives[i]; });
   g.round = 1;
@@ -132,10 +133,9 @@ const P = (g, i) => g.players[i];
   {
     const g = mk(2);
     P(g, 0).diePenalty = 1; give(P(g, 1), 'scepter_of_fortune');
-    const pr = g.forgePhase();
-    await new Promise((r) => setImmediate(r));
+    g.round = 2;
+    await g.upkeepAndForge();
     check('Earthquake penalty: 3 dice; Scepter: 5 dice', g.R.forge.p0.dice.length === 3 && g.R.forge.p1.dice.length === 5, [g.R.forge.p0.dice.length, g.R.forge.p1.dice.length]);
-    await pr;
   }
   // 11. Sapphire Drake damages all opponents the round it's revealed
   {
@@ -196,7 +196,7 @@ const P = (g, i) => g.players[i];
     await g.revealPhase();
     check('Doppelganger became Veilstone Beacon and gained 3', dop.copyOf === 'veilstone_beacon' && P(g, 0).veil === 3, [dop.copyOf, P(g, 0).veil]);
     g.round = 2; g.R = g.freshRound();
-    await g.upkeep();
+    await g.upkeepAndForge();
     check('Copied Beacon gains 1 each Upkeep', P(g, 0).veil === 4, P(g, 0).veil);
   }
   // 17. Everyone dies at once → closest to zero wins
@@ -231,11 +231,11 @@ const P = (g, i) => g.players[i];
     const g = mk(2, (pr) => pr.type === 'choice' ? { value: pr.options.find((o) => o.label.includes('Leviathan')).value } : null);
     give(P(g, 0), 'leviathan'); P(g, 0).veil = 5;
     g.round = 2;
-    await g.upkeep();
+    await g.upkeepAndForge();
     check('Leviathan sacrificed itself when chosen', P(g, 0).creations.length === 0 && P(g, 0).veil === 5);
     const g2 = mk(2, (pr) => pr.type === 'choice' ? { value: 'pay' } : null);
     give(P(g2, 0), 'leviathan'); P(g2, 0).veil = 5; g2.round = 2;
-    await g2.upkeep();
+    await g2.upkeepAndForge();
     check('Leviathan: pay 3', P(g2, 0).creations.length === 1 && P(g2, 0).veil === 2);
   }
   // 21. Hand size: Volcanic Sphinx + Mythril Armor → draw to 6
@@ -243,8 +243,99 @@ const P = (g, i) => g.players[i];
     const g = mk(2);
     g.deck = Array.from({ length: 20 }, () => card('fireball'));
     give(P(g, 0), 'volcanic_sphinx'); give(P(g, 0), 'mythril_armor'); g.round = 2;
-    await g.upkeep();
+    await g.upkeepAndForge();
     check('Hand size 6', P(g, 0).hand.length === 6 && P(g, 1).hand.length === 4, [P(g, 0).hand.length, P(g, 1).hand.length]);
+  }
+  // 22. Crystal Barrier prevents 15
+  {
+    const g = mk(2, null, [20, 20]);
+    spell(g, P(g, 0), 'elemental_storm', 4); spell(g, P(g, 1), 'crystal_barrier');
+    await g.attackPhase();
+    check('Crystal Barrier prevents 15 of 18', P(g, 1).life === 17, P(g, 1).life);
+  }
+  // 23. Empower caps
+  {
+    const { solve } = require('../public/shared/solver.js');
+    check('Fireball: 5 extra rejected', !solve({ dice: [2, 2, 6, 6], veil: 9, selection: ['fireball'], empower: [5] }).ok);
+    check('Fireball: 4 extra ok', solve({ dice: [2, 2, 6, 6], veil: 9, selection: ['fireball'], empower: [4] }).ok);
+    check('Elemental Storm: 6 extra rejected', !solve({ dice: [2, 3, 4, 5], veil: 9, selection: ['elemental_storm'], empower: [6] }).ok);
+    check('Earthquake: 5 extra rejected', !solve({ dice: [5, 5, 6, 6], veil: 9, selection: ['earthquake'], empower: [5] }).ok);
+    check('Drain Life: 9 extra allowed', solve({ dice: [5, 6, 3, 3], veil: 9, selection: ['drain_life'], empower: [9] }).ok);
+    const g = mk(2, null, [10, 30]);
+    spell(g, P(g, 0), 'drain_life', 9);
+    await g.attackPhase();
+    check('Drain Life +9: 9 damage (attack capped), +14 life (uncapped)', P(g, 1).life === 21 && P(g, 0).life === 24, [P(g, 0).life, P(g, 1).life]);
+    const g2 = mk(2, null, [20, 30]);
+    spell(g2, P(g2, 0), 'fireball', 4); spell(g2, P(g2, 0), 'earthquake', 4);
+    await g2.attackPhase();
+    check('Fireball +4 = 14, Earthquake +4 = 15', P(g2, 1).life === 1, P(g2, 1).life);
+  }
+  // 24. Custom starting life raises the cap
+  {
+    const g = mk(2, null, null, { startLife: 40 });
+    check('Custom start life 40', P(g, 0).life === 40 && g.maxLife === 40);
+    P(g, 0).life = 38; spell(g, P(g, 0), 'drain_life', 0);
+    await g.attackPhase();
+    check('Life capped at 40 (not 30)', P(g, 0).life === 40, P(g, 0).life);
+    const g2 = mk(3, null, null, { startLife: 12 });
+    check('Custom start life 12 keeps cap 30', P(g2, 2).life === 12 && g2.maxLife === 30);
+    const g3 = mk(3);
+    check('Standard life for 3 players is 25', P(g3, 0).life === 25 && g3.maxLife === 30);
+  }
+  // 25. Round 1 upkeep: special throw-back first (one pass), then a regular 0-2 discard, then refill
+  {
+    const prompts = [];
+    const g = mk(2, (pr, p) => {
+      if (pr.type !== 'pickCards') return null;
+      prompts.push(p.id + ':' + pr.title + ':' + pr.cards.length + '/max' + pr.max);
+      if (p.id !== 'p0') return { uids: [] };
+      if (pr.title.startsWith('First round')) return { uids: pr.cards };
+      return { uids: pr.cards.slice(0, 2) };
+    });
+    g.deck = ['fireball', 'fireball', 'fireball', 'fireball', 'fireball', 'dimension_door', 'leviathan'].map(card); // drawn from the end
+    P(g, 0).hand = ['leviathan', 'divine_wrath', 'chaos_ring', 'shatter'].map(card);
+    P(g, 1).hand = ['chaos_ring', 'shatter', 'pyrite_golem', 'fireball'].map(card);
+    await g.upkeepAndForge();
+    const p0 = prompts.filter((x) => x.startsWith('p0'));
+    check('First round: special phase offers only the 2 Godstone/Veilstone cards, then a regular discard of up to 2 from 4',
+      p0[0] === 'p0:First round: hard-to-craft cards:2/max2' && p0[1] === 'p0:Upkeep: discard?:4/max2' && p0.length === 2, p0);
+    check('Replacements kept even if Godstone/Veilstone (one pass); hand refilled to 4', P(g, 0).hand.length === 4 && g.discard.length === 4 && P(g, 0).hand.some((c) => c.key === 'leviathan'), [P(g, 0).hand.map((c) => c.key), g.discard.length]);
+    check('Player without special cards only gets the regular discard', prompts.filter((x) => x.startsWith('p1')).length === 1, prompts);
+  }
+  // 26. Upkeep draws first, before the discard choice
+  {
+    let handAtPrompt = null;
+    const g = mk(2, (pr, p) => { if (p.id === 'p0' && pr.title.startsWith('Upkeep')) handAtPrompt = pr.cards.length; return null; });
+    g.round = 3;
+    g.deck = Array.from({ length: 10 }, () => card('fireball'));
+    P(g, 0).hand = [card('chaos_ring'), card('shatter')];
+    give(P(g, 0), 'volcanic_sphinx');
+    await g.upkeepAndForge();
+    check('Discard prompt sees a full hand (5 with Sphinx)', handAtPrompt === 5, handAtPrompt);
+  }
+  // 27. Unready + pipelining: P0 can be ready in the Forge while P1 is still in Upkeep; P0 can unready and change
+  {
+    let holdP1 = true; let p0answers = 0;
+    const g = mk(2, (pr, p) => {
+      if (p.id === 'p1' && pr.title.startsWith('Upkeep') && holdP1) return 'HOLD';
+      if (p.id === 'p0' && pr.type === 'forge') { p0answers++; return { pass: true }; }
+      return null;
+    });
+    const origAnswer = g.answer.bind(g);
+    g.answer = (pid, id, a) => (a === 'HOLD' ? null : origAnswer(pid, id, a));
+    g.round = 2;
+    const done = g.upkeepAndForge();
+    await new Promise((r) => setTimeout(r, 30));
+    const pe0 = g.pending.get('p0'); const pe1 = g.pending.get('p1');
+    check('P0 is ready in the Forge while P1 is still in Upkeep', pe0 && pe0.prompt.type === 'forge' && pe0.ready && pe1 && pe1.prompt.title.startsWith('Upkeep'), [pe0 && pe0.prompt.type, pe0 && pe0.ready, pe1 && pe1.prompt.title]);
+    check('Unready works', g.unready('p0') === null && !g.pending.get('p0').ready);
+    await new Promise((r) => setTimeout(r, 30));
+    check('Answered again after unready', p0answers === 2 && g.pending.get('p0').ready);
+    holdP1 = false;
+    g.update();
+    await done;
+    check('Forge finished once both were ready', !!(g.R.commits.p0 && g.R.commits.p1 && g.R.commits.p0.pass));
+    check('Unready after everyone is ready is refused', g.unready('p0') !== null);
   }
   console.log(fails ? `${fails} FAILED` : 'ALL SCENARIOS PASSED');
   process.exit(fails ? 1 : 0);

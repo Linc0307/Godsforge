@@ -18,6 +18,11 @@ function runGame(seed, nPlayers) {
       if (!game || game.over) return;
       for (const [pid, pe] of [...game.pending.entries()]) {
         const pr = pe.prompt;
+        if (pe.ready) {
+          // occasionally take a ready answer back, then answer again later
+          if (!pe.gate.done && rnd() < 0.05 && (stats.unready = (stats.unready || 0) + 1) < 400) { const e = game.unready(pid); if (e) return reject(new Error('unready failed: ' + e)); }
+          continue;
+        }
         const p = game.p(pid);
         stats.prompts[pr.type] = (stats.prompts[pr.type] || 0) + 1;
         if (seed % 4 === 0 && rnd() < 0.02 && !p.conceded) { game.concede(pid); continue; }
@@ -101,12 +106,12 @@ function runGame(seed, nPlayers) {
 
 (async () => {
   const N = +process.argv[2] || 300;
-  let rounds = 0; const played = {}; const prompts = {};
+  let rounds = 0; const played = {}; const prompts = {}; let unready = 0;
   const t = Date.now();
   for (let i = 0; i < N; i++) {
     const n = 2 + (i % 3);
     const r = await runGame(1000 + i, n);
-    rounds += r.rounds;
+    rounds += r.rounds; unready += r.stats.unready || 0;
     for (const [k, v] of Object.entries(r.stats.cardsPlayed)) played[k] = (played[k] || 0) + v;
     for (const [k, v] of Object.entries(r.stats.prompts)) prompts[k] = (prompts[k] || 0) + v;
     if (i === 0) console.log(r.game.logLines.slice(0, 60).map((l) => `[r${l.round}] ${l.text}`).join('\n'));
@@ -114,5 +119,5 @@ function runGame(seed, nPlayers) {
   console.log(`\n${N} games OK, avg ${(rounds / N).toFixed(1)} rounds, ${(Date.now() - t) / 1000}s`);
   const never = Object.keys(BY_KEY).filter((k) => !played[k]);
   console.log('cards never played:', never.length ? never.join(', ') : 'none');
-  console.log('prompt types seen:', JSON.stringify(prompts));
+  console.log('prompt types seen:', JSON.stringify(prompts), 'unreadies:', unready);
 })().catch((e) => { console.error('FAIL', e); process.exit(1); });

@@ -82,20 +82,20 @@
 
     // ------------------------------------------------------------------ SPELLS (19)
     C({ key: 'fireball', name: 'Fireball', type: 'spell', cost: [2, 2], attack: 6,
-      reveal: 'You may pay any amount of additional {V}.', attackText: 'This damage cannot be prevented. For each extra {V} paid, +2 attack.' }),
+      reveal: 'You may pay up to 4 additional {V}.', attackText: 'This damage cannot be prevented. For each extra {V} paid, +2 attack.' }),
     C({ key: 'divine_wrath', name: 'Divine Wrath', type: 'spell', cost: ['kind4'], attack: 7,
       attackText: 'Pay 3 {V} to deal this damage to all opponents. 7 attack and gain 7 life.' }),
     C({ key: 'earthquake', name: 'Earthquake', type: 'spell', cost: [5, 5], attack: 7,
-      reveal: 'You may pay any amount of additional {V}.',
+      reveal: 'You may pay up to 4 additional {V}.',
       attackText: 'The player targeting you must roll one fewer die on their next Forge Roll. For each extra {V} paid, +2 attack.' }),
     C({ key: 'drain_life', name: 'Drain Life', type: 'spell', cost: ['10+', 'odd2'], attack: 5,
-      reveal: 'You may pay any amount of additional {V}.', attackText: '5 attack and gain 5 life. For each extra {V} paid, +1 attack and gain 1 more life.' }),
+      reveal: 'You may pay any amount of additional {V}.', attackText: '5 attack and gain 5 life. For each extra {V} paid, gain 1 more life and +1 attack (attack bonus max +4).' }),
     C({ key: 'winds_of_fate', name: 'Winds of Fate', type: 'spell', cost: [3, 'even2', 'V'],
       reveal: "You may change the direction of everyone's attack this round. Announce now whether you are doing so. Then, draw two cards, discard one, and play the other for free (no empowers)." }),
     C({ key: 'ruination', name: 'Ruination', type: 'spell', cost: ['kind4', 'V'],
       other: 'At the end of the round, destroy two Creations.' }),
     C({ key: 'elemental_storm', name: 'Elemental Storm', type: 'spell', cost: [2, 3, 4, 5], attack: 8,
-      reveal: 'You may pay an even amount of additional {V}.', attackText: 'For each extra 2 {V} paid, +5 attack.' }),
+      reveal: 'You may pay an even amount of additional {V}, up to 4.', attackText: 'For each extra 2 {V} paid, +5 attack.' }),
     C({ key: 'channel_veilstones', name: 'Channel Veilstones', type: 'spell', count: 2, cost: [4],
       reveal: 'You may play another card this round. Gain 2 {V}.' }),
     C({ key: 'banish', name: 'Banish', type: 'spell', cost: ['even2', 'odd2'],
@@ -108,7 +108,7 @@
       reveal: 'Gain 7 life.', other: 'At the end of the round, destroy any Creation.' }),
     C({ key: 'spellbind', name: 'Spellbind', type: 'spell', cost: ['kind4', 'V'],
       other: "At the end of the round, after any destroy effects, take control of an opponent's Creation. They gain {V}." }),
-    C({ key: 'crystal_barrier', name: 'Crystal Barrier', type: 'spell', count: 2, cost: ['run3'], prevent: 5,
+    C({ key: 'crystal_barrier', name: 'Crystal Barrier', type: 'spell', count: 2, cost: ['run3'], prevent: 15,
       reveal: 'Gain 2 {V}.' }),
     C({ key: 'weal_or_woe', name: 'Weal or Woe', type: 'spell', cost: ['V'], attack: 3,
       reveal: 'You may play another card this round.', attackText: '3 attack OR gain 3 life.' }),
@@ -123,8 +123,14 @@
 
   // Cards whose Reveal effect lets you play another card this round.
   const PLAY_ANOTHER = new Set(['spawn_of_flame', 'channel_veilstones', 'weal_or_woe']);
-  // Spells that can be empowered at the Reveal ("any amount" / "even amount").
-  const SPELL_EMPOWER = { fireball: 'any', earthquake: 'any', drain_life: 'any', elemental_storm: 'even' };
+  // Spells that can be empowered when played. max = most extra Veilstones you may pay (null = no limit),
+  // even = must be an even number. Drain Life: pay any amount; its attack bonus is capped at +4 (engine).
+  const SPELL_EMPOWER = {
+    fireball: { max: 4, even: false },
+    earthquake: { max: 4, even: false },
+    elemental_storm: { max: 4, even: true },
+    drain_life: { max: null, even: false },
+  };
 
   const COST_LABEL = {
     2: 'Fire (2)', 3: 'Air (3)', 4: 'Water (4)', 5: 'Earth (5)',

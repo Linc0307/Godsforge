@@ -26,14 +26,17 @@ const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const V = (n) => plural(n, 'Veilstone');
 
 class Game {
-  constructor(seats, hooks = {}, rng = Math.random) {
+  constructor(seats, hooks = {}, rng = Math.random, opts = {}) {
     this.rng = rng;
     this.onUpdate = hooks.onUpdate || (() => {});
     const order = seats.slice();
     for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+    const custom = Number.isInteger(opts.startLife) && opts.startLife > 0;
+    this.startLife = custom ? opts.startLife : START_LIFE[order.length];
+    this.maxLife = Math.max(MAX_LIFE, this.startLife); // life cap is 30, or the starting life if that's higher
     this.players = order.map((s, i) => ({
-      id: s.id, name: s.name, seat: i, color: COLORS[i], alive: true, life: START_LIFE[order.length], veil: 0,
-      hand: [], creations: [], diePenalty: 0, conceded: false, diedRound: null,
+      id: s.id, name: s.name, seat: i, color: COLORS[i], alive: true, life: this.startLife, veil: 0,
+      hand: [], creations: [], diePenalty: 0, conceded: false, diedRound: null, stage: null,
     }));
     this.round = 0;
     this.phase = 'setup';
@@ -109,7 +112,7 @@ class Game {
     if (n <= 0) return;
     if (this.R.noLifeGain) { this.log(`${p.name} cannot gain life this round (Shadow Gorgon) — ${why} gives nothing.`); return; }
     const before = p.life;
-    p.life = Math.min(MAX_LIFE, p.life + n);
+    p.life = Math.min(this.maxLife, p.life + n);
     this.log(`${p.name} gains ${p.life - before} life (${why}).`);
   }
   gainVeil(p, n, why) { if (n > 0) { p.veil += n; this.log(`${p.name} gains ${V(n)} (${why}).`); } }
@@ -127,11 +130,54 @@ class Game {
   answer(playerId, promptId, ans) {
     const pe = this.pending.get(playerId);
     if (!pe || pe.prompt.id !== promptId) return 'That choice is no longer needed.';
+    if (pe.gate && pe.ready) return 'You are already ready — click Unready to change your choice.';
     let r;
     try { r = pe.validate ? pe.validate(ans) : { value: ans }; } catch (e) { console.error(e); r = { error: 'Invalid answer.' }; }
     if (!r || r.error) return (r && r.error) || 'Invalid answer.';
+    if (pe.gate) {
+      pe.ready = true; pe.value = r.value;
+      if (pe.onReady) pe.onReady(true);
+      this.gateSubmit(pe.gate, playerId, r.value);
+      this.update();
+      return null;
+    }
     this.pending.delete(playerId);
     pe.resolve(r.value);
+    this.update();
+    return null;
+  }
+
+  // A gate collects one answer from each member. Members can take their answer back ("Unready")
+  // until the last member is ready; then everyone's answers are released together.
+  makeGate(players) {
+    const g = { members: new Set(players.map((p) => p.id)), answers: new Map(), done: false };
+    g.promise = new Promise((r) => { g.release = r; });
+    if (!g.members.size) { g.done = true; g.release(g.answers); }
+    return g;
+  }
+  gateAsk(g, p, prompt, validate, onReady) {
+    if (p.conceded || !p.alive) { this.gateSubmit(g, p.id, prompt.default); return g.promise.then((m) => m.get(p.id)); }
+    prompt.id = ++this.promptSeq;
+    this.pending.set(p.id, { prompt, validate, gate: g, ready: false, value: undefined, onReady });
+    this.update();
+    return g.promise.then((m) => m.get(p.id));
+  }
+  gateSubmit(g, pid, value) {
+    if (g.done) return;
+    g.answers.set(pid, value);
+    if (g.answers.size >= g.members.size) {
+      g.done = true;
+      for (const id of g.members) { const pe = this.pending.get(id); if (pe && pe.gate === g) this.pending.delete(id); }
+      g.release(g.answers);
+    }
+  }
+  unready(playerId) {
+    const pe = this.pending.get(playerId);
+    if (!pe || !pe.gate || !pe.ready || pe.gate.done) return 'Nothing to unready.';
+    if (this.p(playerId).conceded) return 'You have conceded.';
+    pe.ready = false; pe.value = undefined;
+    pe.gate.answers.delete(playerId);
+    if (pe.onReady) pe.onReady(false);
     this.update();
     return null;
   }
@@ -151,10 +197,11 @@ class Game {
       return { value: uids };
     });
   }
-  askForm(p, title, text, fields, info) {
+  askForm(p, title, text, fields, info, gate) {
     const dflt = {};
     for (const f of fields) dflt[f.key] = f.kind === 'check' ? false : f.options[0].value;
-    return this.ask(p, { type: 'form', title, text, fields, info, default: dflt }, (a) => {
+    const askFn = gate ? (pr, v) => this.gateAsk(gate, p, pr, v) : (pr, v) => this.ask(p, pr, v);
+    return askFn({ type: 'form', title, text, fields, info, default: dflt }, (a) => {
       const vals = (a && a.values) || {};
       const out = {}; let cost = 0;
       for (const f of fields) {
@@ -189,8 +236,7 @@ class Game {
     while (!this.over) {
       this.R = this.freshRound();
       this.log(`— Round ${this.round} —`);
-      await this.upkeep();
-      await this.forgePhase();
+      await this.upkeepAndForge();
       await this.revealPhase();
       await this.attackPhase();
       if (this.over) break;
@@ -202,88 +248,106 @@ class Game {
     this.update();
   }
 
-  // ------------------------------------------------------------------ Phase 1: Upkeep
-  async upkeep() {
+  // ------------------------------------------------------------------ Phases 1 & 2: Upkeep, then Forge Roll
+  // Each player goes through their own Upkeep and straight on to their Forge Roll, so nobody waits for
+  // someone else's Upkeep. Only the final "what do I craft" choice waits for everyone (and can be un-readied).
+  async upkeepAndForge() {
     this.phase = 'upkeep';
-    const first = this.round === 1;
-    await Promise.all(this.alive().map(async (p) => {
-      const special = first ? p.hand.filter((c) => BY_KEY[c.key].cost.some((x) => x === 'V' || x === 'kind4')).map((c) => c.uid) : [];
-      const text = first
-        ? 'Discard up to two cards. First round only: you may also discard any number of cards with a Veilstone or Godstone in their cost. You then draw back up to your hand size.'
-        : 'Discard up to two cards from your hand (optional). You then draw back up to your hand size.';
-      const uids = await this.ask(p, { type: 'pickCards', title: 'Upkeep: discard?', text, max: 2, special, cards: p.hand.map((c) => c.uid), default: [] }, (a) => {
-        const u = Array.isArray(a && a.uids) ? a.uids : [];
-        if (new Set(u).size !== u.length || !u.every((x) => p.hand.some((c) => c.uid === x))) return { error: 'Invalid cards.' };
-        if (u.filter((x) => !special.includes(x)).length > 2) return { error: 'You can discard at most two cards.' };
-        return { value: u };
-      });
-      for (const uid of uids) {
-        const i = p.hand.findIndex((c) => c.uid === uid);
-        if (i >= 0) this.toDiscard(p.hand.splice(i, 1)[0]);
-      }
-      if (uids.length) this.log(`${p.name} discards ${plural(uids.length, 'card')}.`);
+    const alive = this.alive();
+    const forgeGate = this.makeGate(alive);
+    await Promise.all(alive.map(async (p) => {
+      p.stage = 'upkeep';
+      await this.playerUpkeep(p);
+      p.stage = 'forge';
+      if (this.players.every((q) => !q.alive || q.stage === 'forge')) this.phase = 'forge';
+      await this.playerForge(p, forgeGate);
     }));
-    for (const p of this.alive()) {
-      const need = this.handSize(p) - p.hand.length;
-      if (need > 0) p.hand.push(...this.draw(need));
+    this.phase = 'forge';
+    for (const p of alive) p.stage = null;
+  }
+
+  refill(p) {
+    const need = this.handSize(p) - p.hand.length;
+    if (need > 0) p.hand.push(...this.draw(need));
+  }
+
+  async discardPrompt(p, title, text, eligible, max) {
+    const uids = await this.ask(p, { type: 'pickCards', title, text, max, cards: eligible.map((c) => c.uid), default: [] }, (a) => {
+      const u = Array.isArray(a && a.uids) ? a.uids : [];
+      if (new Set(u).size !== u.length || !u.every((x) => eligible.some((c) => c.uid === x) && p.hand.some((c) => c.uid === x))) return { error: 'Invalid cards.' };
+      if (u.length > max) return { error: `You can discard at most ${max}.` };
+      return { value: u };
+    });
+    for (const uid of uids) {
+      const i = p.hand.findIndex((c) => c.uid === uid);
+      if (i >= 0) this.toDiscard(p.hand.splice(i, 1)[0]);
     }
-    // "Each Upkeep" effects (only Creations already in play)
-    for (const p of this.alive()) {
-      for (const c of p.creations) {
-        if (['veilstone_beacon', 'emerald_treant', 'celestine_shield'].includes(eff(c))) this.gainVeil(p, 1, cname(c));
+    return uids.length;
+  }
+
+  async playerUpkeep(p) {
+    // 1. Draw up to hand size
+    this.refill(p);
+    this.update();
+    // 2. First round only: throw back Godstone / Veilstone-cost cards for replacements (one pass)
+    if (this.round === 1) {
+      const special = p.hand.filter((c) => BY_KEY[c.key].cost.some((x) => x === 'V' || x === 'kind4'));
+      if (special.length) {
+        const n = await this.discardPrompt(p, 'First round: hard-to-craft cards',
+          'Discard any number of these cards with a Godstone (four of a kind) or Veilstone in their cost. You draw a replacement for each one.', special, special.length);
+        if (n) { p.hand.push(...this.draw(n)); this.log(`${p.name} throws back ${plural(n, 'Godstone/Veilstone card')} and draws replacements.`); }
+        this.update();
       }
     }
-    await Promise.all(this.alive().map(async (p) => {
-      for (const lev of p.creations.filter((c) => eff(c) === 'leviathan')) {
-        if (!p.creations.includes(lev)) continue; // sacrificed to an earlier Leviathan
-        const opts = [{ value: 'pay', label: 'Pay 3 Veilstones', disabled: p.veil < 3 }]
-          .concat(p.creations.map((c) => ({ value: c.uid, label: 'Sacrifice ' + cname(c) })));
-        const choice = await this.askChoice(p, `Upkeep: ${cname(lev)}`, 'Pay 3 Veilstones or sacrifice a Creation.', opts, p.veil >= 3 ? 'pay' : lev.uid);
-        if (choice === 'pay') { p.veil -= 3; this.log(`${p.name} pays 3 Veilstones for ${cname(lev)}.`); }
-        else {
-          const c = p.creations.find((x) => x.uid === choice);
-          this.removeCreation(c); this.log(`${p.name} sacrifices ${cname(c)} for ${cname(lev)}.`); this.toDiscard(c);
-        }
+    // 3. Regular discard of 0-2, then draw back up
+    const n = await this.discardPrompt(p, 'Upkeep: discard?', 'Discard up to two cards (optional). You draw back up to your hand size afterwards.', p.hand.slice(), 2);
+    if (n) this.log(`${p.name} discards ${plural(n, 'card')} and draws back up.`);
+    this.refill(p);
+    // 4. "Each Upkeep" effects (only Creations already in play)
+    for (const c of p.creations) {
+      if (['veilstone_beacon', 'emerald_treant', 'celestine_shield'].includes(eff(c))) this.gainVeil(p, 1, cname(c));
+    }
+    for (const lev of p.creations.filter((c) => eff(c) === 'leviathan')) {
+      if (!p.creations.includes(lev)) continue; // sacrificed to an earlier Leviathan
+      const opts = [{ value: 'pay', label: 'Pay 3 Veilstones', disabled: p.veil < 3 }]
+        .concat(p.creations.map((c) => ({ value: c.uid, label: 'Sacrifice ' + cname(c) })));
+      const choice = await this.askChoice(p, `Upkeep: ${cname(lev)}`, 'Pay 3 Veilstones or sacrifice a Creation.', opts, p.veil >= 3 ? 'pay' : lev.uid);
+      if (choice === 'pay') { p.veil -= 3; this.log(`${p.name} pays 3 Veilstones for ${cname(lev)}.`); }
+      else {
+        const c = p.creations.find((x) => x.uid === choice);
+        this.removeCreation(c); this.log(`${p.name} sacrifices ${cname(c)} for ${cname(lev)}.`); this.toDiscard(c);
       }
-    }));
+    }
     this.update();
   }
 
-  // ------------------------------------------------------------------ Phase 2: Forge Roll
-  async forgePhase() {
-    this.phase = 'forge';
-    for (const p of this.alive()) {
-      const n = Math.max(1, 4 + this.count(p, 'scepter_of_fortune') - p.diePenalty);
-      if (p.diePenalty) this.log(`${p.name} rolls ${n} dice this Forge Roll (Earthquake).`);
-      p.diePenalty = 0;
-      this.R.forge[p.id] = { dice: Array.from({ length: n }, () => this.roll()), rerolls: 2, committed: false };
-    }
-    await Promise.all(this.alive().map(async (p) => {
-      const f = this.R.forge[p.id];
-      const ctx = () => ({ harp: this.count(p, 'veil_harp') > 0, jade: this.count(p, 'jade_clover'), phil: this.count(p, 'philosophers_stone'), lowLife: p.life <= 5 });
-      const prompt = Object.assign({ type: 'forge', title: 'Forge Roll', text: 'Re-roll up to twice, then choose what to craft (or take 4 Veilstones instead).', default: { pass: true } }, ctx());
-      const res = await this.ask(p, prompt, (a) => {
-        if (a && a.pass) return { value: { pass: true } };
-        const uids = Array.isArray(a && a.cards) ? a.cards : [];
-        if (!uids.length) return { error: 'Choose a card, or take 4 Veilstones.' };
-        if (new Set(uids).size !== uids.length) return { error: 'Invalid selection.' };
-        const cards = uids.map((u) => p.hand.find((c) => c.uid === u));
-        if (cards.some((c) => !c)) return { error: 'That card is not in your hand.' };
-        const empower = uids.map((_, i) => Math.max(0, Math.min(99, (a.empower && a.empower[i]) | 0)));
-        const r = solve(Object.assign({ dice: f.dice, veil: p.veil, selection: cards.map((c) => c.key), empower }, ctx()));
-        if (!r.ok) return { error: r.error };
-        return { value: { cards, empower, plan: r.plan } };
-      });
-      f.committed = true;
-      this.R.commits[p.id] = res;
-      this.update();
-    }));
+  async playerForge(p, gate) {
+    const n = Math.max(1, 4 + this.count(p, 'scepter_of_fortune') - p.diePenalty);
+    if (p.diePenalty) this.log(`${p.name} rolls ${n} dice this Forge Roll (Earthquake).`);
+    p.diePenalty = 0;
+    const f = (this.R.forge[p.id] = { dice: Array.from({ length: n }, () => this.roll()), rerolls: 2, committed: false });
+    const ctx = () => ({ harp: this.count(p, 'veil_harp') > 0, jade: this.count(p, 'jade_clover'), phil: this.count(p, 'philosophers_stone'), lowLife: p.life <= 5 });
+    const prompt = Object.assign({ type: 'forge', title: 'Forge Roll', text: 'Re-roll up to twice, then choose what to craft (or take 4 Veilstones instead).', default: { pass: true } }, ctx());
+    const res = await this.gateAsk(gate, p, prompt, (a) => {
+      if (a && a.pass) return { value: { pass: true } };
+      const uids = Array.isArray(a && a.cards) ? a.cards : [];
+      if (!uids.length) return { error: 'Choose a card, or take 4 Veilstones.' };
+      if (new Set(uids).size !== uids.length) return { error: 'Invalid selection.' };
+      const cards = uids.map((u) => p.hand.find((c) => c.uid === u));
+      if (cards.some((c) => !c)) return { error: 'That card is not in your hand.' };
+      const empower = uids.map((_, i) => Math.max(0, Math.min(99, (a.empower && a.empower[i]) | 0)));
+      const r = solve(Object.assign({ dice: f.dice, veil: p.veil, selection: cards.map((c) => c.key), empower }, ctx()));
+      if (!r.ok) return { error: r.error };
+      return { value: { cards, empower, plan: r.plan } };
+    }, (ready) => { f.committed = ready; });
+    f.committed = true;
+    this.R.commits[p.id] = res;
   }
 
   forgeAction(playerId, action) {
     const pe = this.pending.get(playerId);
     const f = this.R.forge[playerId];
-    if (this.phase !== 'forge' || !pe || pe.prompt.type !== 'forge' || !f || f.committed) return 'You can’t do that now.';
+    if (!pe || pe.prompt.type !== 'forge' || !f || pe.ready) return pe && pe.ready ? 'Click Unready first to change your dice.' : 'You can’t do that now.';
     if (action && action.type === 'reroll') {
       const i = action.index | 0;
       if (f.rerolls <= 0) return 'No re-rolls left.';
@@ -496,7 +560,8 @@ class Game {
     const sacrificed = new Set(); // card uids sacrificed this phase
 
     // Step A: offensive choices (made before anyone knows the damage coming at them)
-    await Promise.all(alive.map(async (p) => {
+    const offFields = {};
+    for (const p of alive) {
       const fields = [];
       for (const c of p.creations) {
         if (eff(c) === 'mischievous_imp') fields.push({ key: 'imp_' + c.uid, kind: 'select', label: cname(c), options: [{ value: '4', label: '4 attack' }, { value: 'steal', label: `2 attack and steal a Veilstone from ${this.target(p).name}` }] });
@@ -506,7 +571,11 @@ class Game {
         if (s.card.key === 'weal_or_woe') fields.push({ key: 'weal_' + s.card.uid, kind: 'select', label: 'Weal or Woe', options: [{ value: 'attack', label: '3 attack' }, { value: 'life', label: 'Gain 3 life' }] });
         if (s.card.key === 'divine_wrath') fields.push({ key: 'wrath_' + s.card.uid, kind: 'check', label: 'Divine Wrath: pay 3 Veilstones to deal its damage to ALL opponents', cost: 3 });
       }
-      offense[p.id] = fields.length ? await this.askForm(p, 'Attack phase — your attack choices', `You are attacking ${this.target(p).name}.`, fields, null) : {};
+      offFields[p.id] = fields;
+    }
+    const offGate = this.makeGate(alive.filter((p) => offFields[p.id].length));
+    await Promise.all(alive.map(async (p) => {
+      offense[p.id] = offFields[p.id].length ? await this.askForm(p, 'Attack phase — your attack choices', `You are attacking ${this.target(p).name}.`, offFields[p.id], null, offGate) : {};
     }));
     // pay offense costs, mark sacrifices
     for (const p of alive) {
@@ -559,13 +628,13 @@ class Game {
       for (const s of spells(p)) {
         const k = s.card.key; const e = s.empower || 0; const nm = BY_KEY[k].name;
         switch (k) {
-          case 'fireball': hit(p, t, 6 + 2 * e, nm, 'spell', true); break;
+          case 'fireball': hit(p, t, 6 + 2 * Math.min(e, 4), nm, 'spell', true); break;
           case 'divine_wrath':
             if (o['wrath_' + s.card.uid]) for (const q of opponents(p)) hit(p, q, 7, nm, 'spell'); else hit(p, t, 7, nm, 'spell');
             gains[p.id].push({ n: 7, why: nm }); break;
-          case 'earthquake': hit(p, t, 7 + 2 * e, nm, 'spell'); break;
-          case 'drain_life': hit(p, t, 5 + e, nm, 'spell'); gains[p.id].push({ n: 5 + e, why: nm }); break;
-          case 'elemental_storm': hit(p, t, 8 + 5 * Math.floor(e / 2), nm, 'spell'); break;
+          case 'earthquake': hit(p, t, 7 + 2 * Math.min(e, 4), nm, 'spell'); break;
+          case 'drain_life': hit(p, t, 5 + Math.min(e, 4), nm, 'spell'); gains[p.id].push({ n: 5 + e, why: nm }); break; // attack bonus capped at +4, life uncapped
+          case 'elemental_storm': hit(p, t, 8 + 5 * Math.floor(Math.min(e, 4) / 2), nm, 'spell'); break;
           case 'shatter': hit(p, t, 3, nm, 'spell'); break;
           case 'veilstone_thief': hit(p, t, 4, nm, 'spell'); break;
           case 'weal_or_woe': if (o['weal_' + s.card.uid] === 'life') gains[p.id].push({ n: 3, why: nm }); else hit(p, t, 3, nm, 'spell'); break;
@@ -582,7 +651,8 @@ class Game {
     // Step B: defensive choices, knowing what's coming
     const sum = (list, f) => list.filter(f).reduce((a, x) => a + x.amount, 0);
     const defense = {};
-    await Promise.all(alive.map(async (p) => {
+    const defFields = {};
+    for (const p of alive) {
       const fields = [];
       for (const c of p.creations) {
         const k = eff(c); const nm = cname(c);
@@ -591,9 +661,13 @@ class Game {
         if (k === 'veil_harp') fields.push({ key: 'harp_' + c.uid, kind: 'check', label: `${nm}: pay 3 Veilstones to gain 6 life`, cost: 3, life: 6 });
         if (k === 'regeneration_orb') fields.push({ key: 'regen_' + c.uid, kind: 'check', label: `${nm}: pay 1 Veilstone to gain 2 more life`, cost: 1, life: 2 });
       }
+      defFields[p.id] = fields;
+    }
+    const defGate = this.makeGate(alive.filter((p) => defFields[p.id].length));
+    await Promise.all(alive.map(async (p) => {
+      if (!defFields[p.id].length) { defense[p.id] = {}; return; }
       const info = this.defenseInfo(p, inc[p.id], gains[p.id]);
-      if (!fields.length) { defense[p.id] = {}; return; }
-      defense[p.id] = await this.askForm(p, 'Attack phase — defend', 'Incoming damage is shown below. Choose any empowers or sacrifices.', fields, info);
+      defense[p.id] = await this.askForm(p, 'Attack phase — defend', 'Incoming damage is shown below. Choose any empowers or sacrifices.', defFields[p.id], info, defGate);
     }));
 
     // Resolve everything simultaneously
@@ -623,7 +697,7 @@ class Game {
     }
     for (const r of results) {
       const p = r.p;
-      let life = Math.min(MAX_LIFE, p.life - r.taken + r.gain);
+      let life = Math.min(this.maxLife, p.life - r.taken + r.gain);
       if (life < 1) {
         const heart = p.creations.find((c) => eff(c) === 'heart_of_the_forge' && !sacrificed.has(c.uid));
         if (heart) { sacrificed.add(heart.uid); life = 1; r.heart = true; }
@@ -744,14 +818,16 @@ class Game {
     p.conceded = true;
     this.log(`${p.name} concedes (they will be eliminated in the next Attack phase; their choices are automatic until then).`);
     const pe = this.pending.get(playerId);
-    if (pe) { this.pending.delete(playerId); pe.resolve(pe.prompt.default); }
+    if (pe && pe.gate) {
+      if (!pe.ready) { pe.ready = true; pe.value = pe.prompt.default; if (pe.onReady) pe.onReady(true); this.gateSubmit(pe.gate, playerId, pe.prompt.default); }
+    } else if (pe) { this.pending.delete(playerId); pe.resolve(pe.prompt.default); }
     this.update();
   }
 
   adjust(byName, playerId, life, veil) {
     const p = this.p(playerId);
     if (!p) return;
-    if (Number.isFinite(life) && life !== p.life) { this.log(`🔧 ${byName} set ${p.name}'s life ${p.life} → ${life}.`); p.life = Math.min(MAX_LIFE, Math.round(life)); }
+    if (Number.isFinite(life) && life !== p.life) { this.log(`🔧 ${byName} set ${p.name}'s life ${p.life} → ${life}.`); p.life = Math.min(this.maxLife, Math.round(life)); }
     if (Number.isFinite(veil) && veil >= 0 && veil !== p.veil) { this.log(`🔧 ${byName} set ${p.name}'s Veilstones ${p.veil} → ${veil}.`); p.veil = Math.round(veil); }
     this.update();
   }
@@ -761,23 +837,30 @@ class Game {
     const cv = (c) => ({ uid: c.uid, key: c.key, copyOf: c.copyOf || null, playedRound: c.playedRound });
     const me = this.p(playerId);
     const pe = this.pending.get(playerId);
+    let prompt = null; let commit = null;
+    if (pe) {
+      prompt = Object.assign({}, pe.prompt, { ready: !!pe.ready });
+      if (pe.ready && pe.prompt.type === 'forge') commit = pe.value.pass ? 'pass' : pe.value.cards.map((c) => BY_KEY[c.key].name).join(' + ');
+    }
     return {
       phase: this.phase, round: this.round, direction: this.R.direction, extraDamage: this.extraDamageActive(),
       deckCount: this.deck.length, discardCount: this.discard.length, over: this.over, winners: this.winners,
       log: this.logLines.slice(-150), lastAttack: this.lastAttack, noLifeGain: this.R.noLifeGain,
-      players: this.players.map((p) => ({
-        id: p.id, name: p.name, seat: p.seat, color: p.color, alive: p.alive, life: p.life, veil: p.veil,
-        handCount: p.hand.length, handSize: this.handSize(p), conceded: p.conceded, diePenalty: p.diePenalty,
-        creations: p.creations.map(cv),
-        played: this.R.revealed ? (this.R.played[p.id] || []).map((x) => Object.assign(cv(x.card), { empower: x.empower, how: x.how })) : [],
-        forge: this.R.forge[p.id] ? { dice: this.R.forge[p.id].dice, rerolls: this.R.forge[p.id].rerolls, committed: this.R.forge[p.id].committed } : null,
-        waiting: this.pending.has(p.id),
-        target: p.alive && this.alive().length > 1 ? this.target(p).id : null,
-      })),
-      me: me ? {
-        id: me.id, hand: me.hand.map(cv), prompt: pe ? pe.prompt : null,
-        commit: this.phase === 'forge' && this.R.commits[me.id] ? (this.R.commits[me.id].pass ? 'pass' : this.R.commits[me.id].cards.map((c) => BY_KEY[c.key].name).join(' + ')) : null,
-      } : null,
+      startLife: this.startLife, maxLife: this.maxLife,
+      players: this.players.map((p) => {
+        const q = this.pending.get(p.id);
+        return {
+          id: p.id, name: p.name, seat: p.seat, color: p.color, alive: p.alive, life: p.life, veil: p.veil,
+          handCount: p.hand.length, handSize: this.handSize(p), conceded: p.conceded, diePenalty: p.diePenalty, stage: p.stage,
+          creations: p.creations.map(cv),
+          played: this.R.revealed ? (this.R.played[p.id] || []).map((x) => Object.assign(cv(x.card), { empower: x.empower, how: x.how })) : [],
+          forge: this.R.forge[p.id] ? { dice: this.R.forge[p.id].dice, rerolls: this.R.forge[p.id].rerolls, committed: this.R.forge[p.id].committed } : null,
+          waiting: !!q && !q.ready,
+          ready: !!q && !!q.ready,
+          target: p.alive && this.alive().length > 1 ? this.target(p).id : null,
+        };
+      }),
+      me: me ? { id: me.id, hand: me.hand.map(cv), prompt, commit } : null,
     };
   }
 }
