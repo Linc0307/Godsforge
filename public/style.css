@@ -181,3 +181,6 @@ h1, h2, h3, .cinzel { font-family: Cinzel, Georgia, serif; letter-spacing: .06em
 .lifeset .val { font-family: Cinzel, Georgia, serif; font-size: 22px; min-width: 40px; text-align: center; color: var(--gold2); }
 .lockbox { background: #16251a; border: 1px solid #3c6b45; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
 #lifeInput { width: 84px; font-family: Cinzel, Georgia, serif; font-size: 20px; text-align: center; color: var(--gold2); padding: 4px 6px; }
+/* hide the up/down spinner arrows on the starting-life box */
+#lifeInput { -moz-appearance: textfield; appearance: textfield; }
+#lifeInput::-webkit-outer-spin-button, #lifeInput::-webkit-inner-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
