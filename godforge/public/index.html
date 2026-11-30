@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Godforge Online</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Home -->
+  <section id="home" class="screen">
+    <div class="home-card">
+      <div class="sigil">⟡</div>
+      <h1>GODFORGE</h1>
+      <p class="tag">Craft Creations and Spells. Be the last one standing.</p>
+      <label>Your name <input id="nameInput" maxlength="20" autocomplete="off" placeholder="e.g. Morgan"></label>
+      <button id="createBtn" class="primary">Create a new game</button>
+      <div class="or">or join a friend's game</div>
+      <div class="row">
+        <input id="codeInput" maxlength="4" placeholder="CODE" autocomplete="off">
+        <button id="joinBtn">Join</button>
+      </div>
+      <p class="hint">2–4 players. Share the 4-letter code (or the invite link) with your friends.</p>
+    </div>
+  </section>
+
+  <!-- Lobby -->
+  <section id="lobby" class="screen hidden">
+    <div class="home-card">
+      <h2>Game code</h2>
+      <div id="lobbyCode" class="bigcode"></div>
+      <button id="copyLinkBtn">Copy invite link</button>
+      <h3>Players</h3>
+      <ul id="memberList"></ul>
+      <button id="startBtn" class="primary">Start game</button>
+      <p id="lobbyHint" class="hint"></p>
+      <button id="leaveBtn" class="ghost">Leave</button>
+    </div>
+  </section>
+
+  <!-- Game -->
+  <section id="game" class="screen hidden">
+    <header id="topbar"></header>
+    <div id="opponents"></div>
+    <div id="middle">
+      <div id="actionPanel"></div>
+      <aside id="side">
+        <div class="side-tabs"><button data-tab="log" class="on">Game log</button><button data-tab="chat">Chat <span id="chatBadge"></span></button></div>
+        <div id="logBox"></div>
+        <div id="chatBox" class="hidden"><div id="chatLines"></div><form id="chatForm"><input id="chatInput" maxlength="300" placeholder="Say something…" autocomplete="off"><button>Send</button></form></div>
+      </aside>
+    </div>
+    <div id="mine"></div>
+  </section>
+
+  <div id="modal" class="hidden"><div id="modalBody"></div></div>
+  <div id="toast" class="hidden"></div>
+  <div id="cardTip" class="hidden"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="shared/cards.js"></script>
+  <script src="shared/solver.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
