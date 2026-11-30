@@ -9,6 +9,7 @@
   const fmt = (s) => esc(s).replace(/\{V\}/g, '<span class="gem" title="Veilstone"></span>');
   const gem = '<span class="gem" title="Veilstone"></span>';
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const MAX_START_LIFE = 100;
 
   let S = null;
   let session = null;
@@ -93,14 +94,39 @@
     $('#startBtn').disabled = L.members.length < 2;
     const life = L.startLife == null ? L.standardLife : L.startLife;
     const cap = Math.max(30, life);
-    $('#lifeSetting').innerHTML = `<div class="lifeset">${host ? '<button data-life="-5">−5</button><button data-life="-1">−1</button>' : ''}
-      <span class="val">${life}</span>${host ? '<button data-life="1">+1</button><button data-life="5">+5</button>' : ''}
-      ${L.startLife == null ? '<span class="muted">standard for ' + Math.max(2, L.members.length) + ' players</span>' : (host ? '<button id="stdLife" class="ghost">Use standard</button>' : '<span class="muted">custom</span>')}</div>
-      <p class="hint">Standard: 30 (2 players), 25 (3), 20 (4). Max life during the game: ${cap}.</p>`;
-    $('#lifeSetting').querySelectorAll('[data-life]').forEach((b) => {
-      b.onclick = () => socket.emit('settings', { startLife: Math.min(99, Math.max(1, life + +b.dataset.life)) });
-    });
-    if ($('#stdLife')) $('#stdLife').onclick = () => socket.emit('settings', { startLife: null });
+    // Don't rebuild while the host is typing in the box (other players joining or chatting would wipe it).
+    const typing = document.activeElement && document.activeElement.id === 'lifeInput';
+    if (!typing) {
+      $('#lifeSetting').innerHTML = `<div class="lifeset">${host ? '<button data-life="-5">−5</button><button data-life="-1">−1</button>' : ''}
+        ${host ? `<input id="lifeInput" type="number" min="1" max="${MAX_START_LIFE}" step="1" value="${life}" title="Type a number and press Enter">` : `<span class="val">${life}</span>`}
+        ${host ? '<button data-life="1">+1</button><button data-life="5">+5</button>' : ''}
+        ${L.startLife == null ? '<span class="muted">standard for ' + Math.max(2, L.members.length) + ' players</span>' : (host ? '<button id="stdLife" class="ghost">Use standard</button>' : '<span class="muted">custom</span>')}</div>
+        <p class="hint">${host ? `Type any number from 1 to ${MAX_START_LIFE} and press Enter, or use the buttons. ` : ''}Standard: 30 (2 players), 25 (3), 20 (4). Max life during the game: ${cap}.</p>`;
+      const input = $('#lifeInput');
+      // current value: what's typed in the box if it's valid, otherwise the saved setting
+      const current = () => {
+        const n = input ? Number(input.value) : NaN;
+        return Number.isFinite(n) && n >= 1 && n <= MAX_START_LIFE ? Math.round(n) : life;
+      };
+      $('#lifeSetting').querySelectorAll('[data-life]').forEach((b) => {
+        b.onclick = () => socket.emit('settings', { startLife: Math.min(MAX_START_LIFE, Math.max(1, current() + +b.dataset.life)) });
+      });
+      if (input) {
+        input.onchange = () => {
+          const raw = input.value.trim();
+          const n = Number(raw);
+          if (raw === '' || !Number.isFinite(n) || n < 1 || n > MAX_START_LIFE) {
+            toast(`Starting life must be a number from 1 to ${MAX_START_LIFE}.`);
+            input.value = life;
+            return;
+          }
+          socket.emit('settings', { startLife: Math.round(n) });
+        };
+        input.onkeydown = (e) => { if (e.key === 'Enter') input.blur(); };
+        input.onblur = () => { if (S && S.lobby && !S.game) setTimeout(() => { if (S && S.lobby && !S.game) renderLobby(); }, 0); };
+      }
+      if ($('#stdLife')) $('#stdLife').onclick = () => socket.emit('settings', { startLife: null });
+    }
     $('#lobbyHint').textContent = host
       ? (L.members.length < 2 ? 'Waiting for at least one more player to join…' : `Ready with ${L.members.length} players. Seats are shuffled when the game starts.`)
       : 'Waiting for the host to start the game…';

@@ -119,7 +119,7 @@ io.on('connection', (socket) => {
     if (startLife === null) room.settings.startLife = null;
     else {
       const n = Math.round(Number(startLife));
-      if (!Number.isFinite(n) || n < 1 || n > 99) return fail('Starting life must be between 1 and 99.');
+      if (!Number.isFinite(n) || n < 1 || n > 100) return fail('Starting life must be between 1 and 100.');
       room.settings.startLife = n;
     }
     scheduleBroadcast(room);

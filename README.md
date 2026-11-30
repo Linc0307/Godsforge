@@ -6,7 +6,7 @@ An online version of your dice-and-card game. You can play with 2–4 friends, e
 
 1. One person opens the site, types their name and clicks **Create a new game**. They get a 4-letter code.
 2. Everyone else opens the same site, enters the code (or uses the **Copy invite link** button) and joins.
-3. In the lobby, the host can change everyone's **starting life**. The default is standard: 30 for 2 players, 25 for 3, 20 for 4. Life can't go above 30, or above the starting life if that's higher.
+3. In the lobby, the host can change everyone's **starting life** by typing any number from 1 to 100 or using the +/− buttons. The default is standard: 30 for 2 players, 25 for 3, 20 for 4. Life can't go above 30, or above the starting life if that's higher.
 4. The host clicks **Start game**. Seats are shuffled, and each player attacks the next player in seat order. The screen shows who attacks whom.
 
 During the game:
