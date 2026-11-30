@@ -1,0 +1,17 @@
+{
+  "name": "godforge-online",
+  "version": "1.0.0",
+  "description": "Online multiplayer version of the dice-and-card game, for playing with friends.",
+  "main": "server/server.js",
+  "scripts": {
+    "start": "node server/server.js",
+    "test": "node test/solver.test.js && node test/scenarios.test.js && node test/sim.js 300"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "socket.io": "^4.8.1"
+  }
+}
