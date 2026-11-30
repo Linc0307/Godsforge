@@ -100,6 +100,23 @@ io.on('connection', (socket) => {
     attach(socket, r, m);
   });
 
+  // Host removes a player from the lobby (not during a game). They can rejoin with the code if they want.
+  socket.on('kick', ({ playerId } = {}) => {
+    const { room, member } = ctx();
+    if (!room || room.hostId !== member.id) return fail('Only the host can remove players.');
+    if (room.game) return fail('Players can only be removed in the lobby, before the game starts.');
+    if (playerId === member.id) return fail('You can’t remove yourself — use Leave instead.');
+    const m = room.members.find((x) => x.id === playerId);
+    if (!m) return fail('That player is no longer in the room.');
+    room.members = room.members.filter((x) => x !== m);
+    for (const sid of m.sockets) {
+      conn.delete(sid);
+      io.to(sid).emit('kicked', `${member.name} removed you from the room.`);
+    }
+    m.sockets.clear();
+    scheduleBroadcast(room);
+  });
+
   socket.on('leaveLobby', () => {
     const { room, member } = ctx();
     if (!room || room.game) return;

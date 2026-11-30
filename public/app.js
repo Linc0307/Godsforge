@@ -26,6 +26,7 @@
   });
   socket.on('left', () => { session = null; localStorage.removeItem('gf_session'); S = null; history.replaceState(null, '', location.pathname); render(); });
   socket.on('state', (d) => { const prev = S; S = d; readyFlash(prev, d); render(); });
+  socket.on('kicked', (m) => { session = null; localStorage.removeItem('gf_session'); S = null; history.replaceState(null, '', location.pathname); $('#modal').classList.add('hidden'); render(); toast(m); });
   socket.on('roomClosed', (m) => { session = null; localStorage.removeItem('gf_session'); S = null; history.replaceState(null, '', location.pathname); $('#modal').classList.add('hidden'); render(); toast(m, true); });
   socket.on('info', (m) => toast(m, true));
 
@@ -88,8 +89,14 @@
     show('lobby');
     const L = S.lobby;
     $('#lobbyCode').textContent = L.code;
-    $('#memberList').innerHTML = L.members.map((m) => `<li><span><span class="dot ${m.connected ? '' : 'off'}"></span>${esc(m.name)}${m.id === L.meId ? ' (you)' : ''}</span><span class="muted">${m.id === L.hostId ? 'host' : ''}</span></li>`).join('');
     const host = L.hostId === L.meId;
+    $('#memberList').innerHTML = L.members.map((m) => `<li><span><span class="dot ${m.connected ? '' : 'off'}"></span>${esc(m.name)}${m.id === L.meId ? ' (you)' : ''}</span>${m.id === L.hostId ? '<span class="muted">host</span>' : host ? `<button class="kick danger" data-kick="${m.id}">Kick</button>` : ''}</li>`).join('');
+    $('#memberList').querySelectorAll('[data-kick]').forEach((b) => {
+      b.onclick = () => {
+        const m = L.members.find((x) => x.id === b.dataset.kick);
+        if (m && confirm(`Remove ${m.name} from the room?`)) socket.emit('kick', { playerId: m.id });
+      };
+    });
     $('#startBtn').classList.toggle('hidden', !host);
     $('#startBtn').disabled = L.members.length < 2;
     const life = L.startLife == null ? L.standardLife : L.startLife;
@@ -101,7 +108,8 @@
       $('#lifeSetting').innerHTML = `<div class="lifeset">
         ${host ? `<input id="lifeInput" type="number" min="1" max="${MAX_START_LIFE}" step="1" value="${life}" title="Type a number and press Enter">` : `<span class="val">${life}</span>`}
         ${L.startLife == null ? '<span class="muted">standard for ' + Math.max(2, L.members.length) + ' players</span>' : (host ? '<button id="stdLife" class="ghost">Use standard</button>' : '<span class="muted">custom</span>')}</div>
-        <p class="hint">Standard: 30 (2 players), 25 (3), 20 (4). Max life during the game: ${cap}.</p>`;
+        <p class="hint">Standard: 30 (2 players), 25 (3), 20 (4).</p>
+        <p class="hint maxlife">Max life during the game: ${cap}.</p>`;
       const input = $('#lifeInput');
       if (input) {
         input.onchange = () => {
