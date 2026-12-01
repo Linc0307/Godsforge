@@ -73,16 +73,10 @@ h1, h2, h3, .cinzel { font-family: Cinzel, Georgia, serif; letter-spacing: .06em
 #actionPanel h2 { margin: 0; font-size: 18px; color: var(--gold2); }
 #actionPanel .sub { color: var(--muted); margin: 0; }
 #side { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; min-height: 260px; max-height: 420px; }
-.side-tabs { display: flex; border-bottom: 1px solid var(--line); }
-.side-tabs button { flex: 1; border: 0; border-radius: 0; background: transparent; color: var(--muted); }
-.side-tabs button.on { color: var(--gold2); border-bottom: 2px solid var(--gold); }
-#logBox, #chatLines { overflow-y: auto; padding: 8px 10px; font-size: 12.5px; flex: 1; }
-#chatBox { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-#chatForm { display: flex; gap: 6px; padding: 8px; border-top: 1px solid var(--line); }
-#chatForm input { flex: 1; }
+.side-title { padding: 8px 12px; color: var(--gold2); border-bottom: 1px solid var(--line); font-weight: 600; text-align: center; }
+#logBox { overflow-y: auto; padding: 8px 10px; font-size: 12.5px; flex: 1; }
 .logline { padding: 2px 0; border-bottom: 1px dashed #ffffff0d; }
 .logline.round { color: var(--gold2); font-family: Cinzel, serif; border: 0; padding-top: 8px; }
-#chatBadge { color: var(--red); }
 
 #mine { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; border-top: 4px solid var(--pc); display: flex; flex-direction: column; gap: 8px; }
 .hand { display: flex; gap: 10px; flex-wrap: wrap; }

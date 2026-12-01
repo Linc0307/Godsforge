@@ -30,7 +30,7 @@ const clean = (s, n) => String(s || '').replace(/[<>]/g, '').trim().slice(0, n);
 const STANDARD_LIFE = { 2: 30, 3: 25, 4: 20 };
 
 function makeRoom(hostId) {
-  const r = { code: newCode(), hostId, members: [], game: null, chat: [], settings: { startLife: null }, lastActive: Date.now() };
+  const r = { code: newCode(), hostId, members: [], game: null, settings: { startLife: null }, lastActive: Date.now() };
   rooms.set(r.code, r);
   return r;
 }
@@ -38,7 +38,7 @@ function lobbyView(room, me) {
   return {
     code: room.code, hostId: room.hostId, meId: me ? me.id : null,
     members: room.members.map((m) => ({ id: m.id, name: m.name, connected: m.sockets.size > 0 })),
-    started: !!room.game, chat: room.chat.slice(-60),
+    started: !!room.game,
     startLife: room.settings.startLife, standardLife: STANDARD_LIFE[Math.min(4, Math.max(2, room.members.length))],
   };
 }
@@ -161,7 +161,6 @@ io.on('connection', (socket) => {
       moved.set(room.code, r.code);
       r.members = room.members;
       r.settings = Object.assign({}, room.settings);
-      r.chat = [{ name: '—', text: `${member.name} ended room ${room.code} and opened this new room.`, t: Date.now() }];
       for (const m of r.members) {
         for (const sid of m.sockets) {
           conn.set(sid, { room: r, member: m });
@@ -215,15 +214,6 @@ io.on('connection', (socket) => {
     const { room, member } = ctx();
     if (!room || !room.game || room.hostId !== member.id) return fail('Only the host can fix the table.');
     room.game.adjust(member.name, playerId, Number(life), Number(veil));
-  });
-
-  socket.on('chat', (text) => {
-    const { room, member } = ctx();
-    if (!room) return;
-    text = clean(text, 300); if (!text) return;
-    room.chat.push({ name: member.name, text, t: Date.now() });
-    if (room.chat.length > 200) room.chat.shift();
-    scheduleBroadcast(room);
   });
 
   socket.on('disconnect', () => {

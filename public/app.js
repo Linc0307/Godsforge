@@ -14,7 +14,7 @@
   let S = null;
   let session = null;
   try { session = JSON.parse(localStorage.getItem('gf_session') || 'null'); } catch (e) { session = null; }
-  const ui = { promptId: null, sel: [], empower: {}, form: {}, take: {}, picks: [], tab: 'log', chatSeen: 0, logLen: 0 };
+  const ui = { promptId: null, sel: [], empower: {}, form: {}, take: {}, picks: [], logLen: 0 };
 
   // ------------------------------------------------------------------ connection
   socket.on('connect', () => { if (session) socket.emit('join', { code: session.code, token: session.token }); });
@@ -101,7 +101,7 @@
     $('#startBtn').disabled = L.members.length < 2;
     const life = L.startLife == null ? L.standardLife : L.startLife;
     const cap = Math.max(30, life);
-    // Don't rebuild while the host is typing in the box (other players joining or chatting would wipe it).
+    // Don't rebuild while the host is typing in the box (another player joining would wipe it).
     const typing = document.activeElement && document.activeElement.id === 'lifeInput';
     $('#lifeRange').textContent = host ? `Ranges from 1 to ${MAX_START_LIFE}` : '';
     if (!typing) {
@@ -564,17 +564,7 @@
     $('#okBtn').onclick = () => send({ values: ui.form });
   }
 
-  // ------------------------------------------------------------------ side panel (log + chat)
-  document.querySelectorAll('.side-tabs button').forEach((b) => {
-    b.onclick = () => {
-      ui.tab = b.dataset.tab;
-      document.querySelectorAll('.side-tabs button').forEach((x) => x.classList.toggle('on', x === b));
-      $('#logBox').classList.toggle('hidden', ui.tab !== 'log');
-      $('#chatBox').classList.toggle('hidden', ui.tab !== 'chat');
-      if (S) renderSide(S.game);
-    };
-  });
-  $('#chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('#chatInput').value.trim(); if (v) socket.emit('chat', v); $('#chatInput').value = ''; };
+  // ------------------------------------------------------------------ side panel (game log)
 
   function renderSide(G) {
     const box = $('#logBox');
@@ -585,15 +575,6 @@
       if (atBottom || ui.logLen === 0) box.scrollTop = box.scrollHeight;
       ui.logLen = G.log.length;
     }
-    const chat = S.lobby.chat;
-    const cl = $('#chatLines');
-    const cAtBottom = cl.scrollHeight - cl.scrollTop - cl.clientHeight < 40;
-    cl.innerHTML = chat.map((c) => `<div class="logline"><b>${esc(c.name)}:</b> ${esc(c.text)}</div>`).join('');
-    if (cAtBottom) cl.scrollTop = cl.scrollHeight;
-    const last = chat.length ? chat[chat.length - 1].t : 0;
-    if (ui.tab === 'chat') ui.chatSeen = last;
-    const unseen = chat.filter((c) => c.t > ui.chatSeen).length;
-    $('#chatBadge').textContent = unseen ? `(${unseen})` : '';
   }
 
   // ------------------------------------------------------------------ modals
