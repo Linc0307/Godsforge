@@ -337,6 +337,86 @@ const P = (g, i) => g.players[i];
     check('Forge finished once both were ready', !!(g.R.commits.p0 && g.R.commits.p1 && g.R.commits.p0.pass));
     check('Unready after everyone is ready is refused', g.unready('p0') !== null);
   }
+  // 28. Defense payments are written to the log
+  {
+    const g = mk(2, (pr, p) => pr.type === 'form' && p.id === 'p1' ? { values: Object.fromEntries(pr.fields.map((f) => [f.key, true])) } : null, [20, 20]);
+    spell(g, P(g, 0), 'divine_wrath');
+    give(P(g, 1), 'oakenshield'); give(P(g, 1), 'regeneration_orb'); give(P(g, 1), 'wall_of_stone');
+    P(g, 1).veil = 10;
+    await g.attackPhase();
+    const pay = g.logLines.map((l) => l.text).find((t) => t.startsWith('P1 pays'));
+    check('Log: "P1 pays 4 Veilstones: 2 on Oakenshield +4, 1 on Regeneration Orb +2 life, 1 on Wall +2"',
+      pay === 'P1 pays 4 Veilstones: 2 Veilstones on Oakenshield for +4 prevention; 1 Veilstone on Wall of Stone for +2 prevention; 1 Veilstone on Regeneration Orb for +2 life.' ||
+      pay === 'P1 pays 4 Veilstones: 2 Veilstones on Oakenshield for +4 prevention; 1 Veilstone on Regeneration Orb for +2 life; 1 Veilstone on Wall of Stone for +2 prevention.', pay);
+    check('Log: sacrifice line says what it was for', g.logLines.some((l) => l.text === 'P1 sacrifices Wall of Stone for +10 prevention.'));
+    check('No duplicate "is sacrificed" line', !g.logLines.some((l) => l.text.includes('is sacrificed')));
+    check('Veilstones actually spent', P(g, 1).veil === 6, P(g, 1).veil);
+  }
+  // 29. Turn timer: time running out auto-picks
+  {
+    const hold = (g) => { const o = g.answer.bind(g); g.answer = (pid, id, a) => (a === 'HOLD' ? null : o(pid, id, a)); };
+    // a) Forge: selected affordable card is crafted; no selection = take 4 Veilstones; upkeep discard = keep hand
+    const g = mk(2, (pr, p) => (p.id === 'p0' && pr.type === 'forge') || (p.id === 'p1') ? 'HOLD' : null, null, { turnSeconds: 0.05 });
+    hold(g);
+    g.round = 2;
+    P(g, 0).hand = [card('chaos_ring')]; P(g, 1).hand = [card('fireball'), card('shatter')];
+    g.deck = Array.from({ length: 10 }, () => card('veilstone_thief'));
+    const done = g.upkeepAndForge();
+    await new Promise((r) => setTimeout(r, 15));
+    // P0 is now in the forge, P1 still in upkeep (holding). Rig P0's dice and send a draft selection.
+    g.R.forge.p0.dice = [2, 3, 6, 6];
+    const cr = P(g, 0).hand.find((c) => c.key === 'chaos_ring');
+    g.forgeDraft('p0', { cards: [cr.uid], empower: [0] });
+    await done;
+    check('Forge time-out crafts the selected affordable card', g.R.commits.p0 && g.R.commits.p0.cards && g.R.commits.p0.cards[0].key === 'chaos_ring', g.R.commits.p0);
+    check('Forge time-out with nothing selected takes 4 Veilstones', g.R.commits.p1 && g.R.commits.p1.pass === true);
+    check('Upkeep time-out keeps the hand (4 cards after refill)', P(g, 1).hand.length === 4, P(g, 1).hand.length);
+    check('Time-outs are logged', g.logLines.filter((l) => l.text.startsWith('⏱')).length >= 3, g.logLines.filter((l) => l.text.startsWith('⏱')).map((l) => l.text));
+    check('Log names the crafted card', g.logLines.some((l) => l.text === '⏱ P0 ran out of time on "Forge Roll" — crafting their selected Chaos Ring.'));
+    // b) An unaffordable selection falls back to 4 Veilstones
+    const g2 = mk(2, (pr) => (pr.type === 'forge' ? 'HOLD' : null), null, { turnSeconds: 0.05 });
+    hold(g2); g2.round = 2;
+    P(g2, 0).hand = [card('divine_wrath')]; P(g2, 1).hand = [];
+    g2.deck = Array.from({ length: 10 }, () => card('fireball'));
+    const d2 = g2.upkeepAndForge();
+    await new Promise((r) => setTimeout(r, 10));
+    g2.R.forge.p0.dice = [2, 3, 4, 5];
+    g2.forgeDraft('p0', { cards: [P(g2, 0).hand.find((c) => c.key === 'divine_wrath').uid], empower: [0] });
+    await d2;
+    check('Unaffordable selection on time-out → 4 Veilstones', g2.R.commits.p0.pass === true);
+    // c) Defense form times out → no empowers spent; required pick (Doppelganger) picks the first option
+    const g3 = mk(2, (pr) => (pr.type === 'form' || pr.type === 'pickCreations' ? 'HOLD' : null), [20, 20], { turnSeconds: 0.05 });
+    hold(g3);
+    spell(g3, P(g3, 0), 'divine_wrath'); give(P(g3, 1), 'oakenshield'); P(g3, 1).veil = 5;
+    await g3.attackPhase();
+    check('Defense time-out: nothing paid, base prevention still counts', P(g3, 1).veil === 5 && P(g3, 1).life === 16, [P(g3, 1).veil, P(g3, 1).life]);
+    // d) No timer when off
+    const g4 = mk(2, (pr) => (pr.type === 'forge' ? 'HOLD' : null));
+    hold(g4); g4.round = 2;
+    const d4 = g4.upkeepAndForge();
+    await new Promise((r) => setTimeout(r, 120));
+    check('Timer off: nobody is forced', g4.pending.size === 2 && !g4.pending.get('p0').deadline);
+    g4.stop();
+  }
+  // 30. Unready keeps the remaining time but always leaves at least 15 seconds
+  {
+    const g = mk(2, (pr, p) => (p.id === 'p0' && pr.type === 'forge' ? { pass: true } : pr.type === 'forge' ? 'HOLD' : null), null, { turnSeconds: 20 });
+    const o = g.answer.bind(g); g.answer = (pid, id, a) => (a === 'HOLD' ? null : o(pid, id, a));
+    g.round = 2;
+    g.upkeepAndForge();
+    await new Promise((r) => setTimeout(r, 30));
+    const pe = g.pending.get('p0');
+    const before = pe.deadline;
+    check('Ready P0 still has a deadline', pe.ready && before > Date.now());
+    g.unready('p0');
+    check('Unready with ~20 s left: deadline kept, not reset', Math.abs(g.pending.get('p0').deadline - before) <= 5, g.pending.get('p0').deadline - before);
+    g.answer('p0', g.pending.get('p0').prompt.id, { pass: true });
+    g.pending.get('p0').deadline = Date.now() + 2000; // pretend only 2 s were left
+    g.unready('p0');
+    const left = g.pending.get('p0').deadline - Date.now();
+    check('Unready with 2 s left: topped up to 15 s', left > 14900 && left <= 15000, left);
+    g.stop();
+  }
   console.log(fails ? `${fails} FAILED` : 'ALL SCENARIOS PASSED');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -7,13 +7,18 @@ An online version of your dice-and-card game. You can play with 2–4 friends, e
 1. One person opens the site, types their name and clicks **Create a new game**. They get a 4-letter code.
 2. Everyone else opens the same site, enters the code (or uses the **Copy invite link** button) and joins.
 3. In the lobby, the host can **kick** a player (they can rejoin with the code if you let them) and change everyone's **starting life** by typing any number from 1 to 100 (or clicking "Use standard"). The default is standard: 30 for 2 players, 25 for 3, 20 for 4. Life can't go above 30, or above the starting life if that's higher.
-4. The host clicks **Start game**. Seats are shuffled, and each player attacks the next player in seat order. The screen shows who attacks whom.
+4. The host can also turn on a **turn timer**, from 0:30 to 5:00 in 15-second steps. Every decision then gets its own countdown, and if time runs out the game chooses for that player:
+   - **Forge Roll:** the cards they had selected are crafted if they can afford them; otherwise they take 4 Veilstones.
+   - **Everything else:** discards are skipped, no empowers or sacrifices are made, optional destroys are skipped, and required picks (like Doppelganger's copy) take the first option.
+   - Each time-out is noted in the game log. If you Unready, you keep your remaining time, but always get at least 15 seconds to choose again.
+5. The host clicks **Start game**. Seats are shuffled, and each player attacks the next player in seat order. The screen shows who attacks whom.
 
 During the game:
 
 - **Upkeep:** you draw up to your hand size first, then choose 0–2 cards to discard, then draw back up. In the first round there's an extra step before that: you can throw back any cards with a Godstone or Veilstone cost and draw replacements, once. Each player moves on to their own Forge Roll as soon as they finish Upkeep, without waiting for anyone else.
 - **Ready / Unready:** once you lock in your Forge Roll choice or your attack choices, you can click **Unready** to change them until everyone is ready. When someone readies up, a "*Name* is ready" message flashes for a second on the screen of anyone who isn't ready yet.
 - **Forge Roll:** click a die to re-roll it (two re-rolls). Then click the cards you want to craft. The game works out the best way to pay automatically. It uses Etherium, Veilstone shifts, Jade Clover, Veil Harp and Philosopher's Stone, and collects Veilstones from leftover dice. Each die shows the job it's doing.
+- **Game log:** shows everything that happens, including what each player paid Veilstones for (e.g. "Bob pays 3 Veilstones: 2 Veilstones on Oakenshield for +4 prevention; 1 Veilstone on Regeneration Orb for +2 life") and what each sacrifice was for.
 - **Attack:** first you choose your attack options. Then you see exactly what damage is coming at you, with a preview of your resulting life, before you choose prevention empowers or sacrifices.
 - If someone's browser closes, they can reopen the link and they're right back in. Their seat is remembered in that browser.
 - The **Fix table** button lets the host correct a life or Veilstone total. Every fix is written to the log. The host can also concede on behalf of a player who left for good.

@@ -10,6 +10,19 @@
   const gem = '<span class="gem" title="Veilstone"></span>';
   const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
   const MAX_START_LIFE = 100;
+  let clockOffset = 0; // server clock minus this browser's clock
+  const fmtTime = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  const timerHTML = (deadline) => (deadline ? `<span class="timer" data-deadline="${deadline}"></span>` : '');
+  function tickTimers() {
+    const now = Date.now() + clockOffset;
+    document.querySelectorAll('.timer[data-deadline]').forEach((el) => {
+      const left = Math.max(0, Math.ceil((+el.dataset.deadline - now) / 1000));
+      const txt = '⏱ ' + fmtTime(left);
+      if (el.textContent !== txt) el.textContent = txt;
+      el.classList.toggle('low', left <= 10);
+    });
+  }
+  setInterval(tickTimers, 250);
 
   let S = null;
   let session = null;
@@ -25,7 +38,7 @@
     history.replaceState(null, '', '?room=' + d.code);
   });
   socket.on('left', () => { session = null; localStorage.removeItem('gf_session'); S = null; history.replaceState(null, '', location.pathname); render(); });
-  socket.on('state', (d) => { const prev = S; S = d; readyFlash(prev, d); render(); });
+  socket.on('state', (d) => { const prev = S; S = d; if (d.game) clockOffset = d.game.serverNow - Date.now(); readyFlash(prev, d); render(); });
   socket.on('kicked', (m) => { session = null; localStorage.removeItem('gf_session'); S = null; history.replaceState(null, '', location.pathname); $('#modal').classList.add('hidden'); render(); toast(m); });
   socket.on('roomClosed', (m) => { session = null; localStorage.removeItem('gf_session'); S = null; history.replaceState(null, '', location.pathname); $('#modal').classList.add('hidden'); render(); toast(m, true); });
   socket.on('info', (m) => toast(m, true));
@@ -127,6 +140,17 @@
       }
       if ($('#stdLife')) $('#stdLife').onclick = () => socket.emit('settings', { startLife: null });
     }
+    if (!(document.activeElement && document.activeElement.id === 'timerSelect')) {
+      const opts = ['<option value="off">Off</option>'];
+      for (let t = 30; t <= 300; t += 15) opts.push(`<option value="${t}" ${L.turnSeconds === t ? 'selected' : ''}>${fmtTime(t)}</option>`);
+      $('#timerSetting').innerHTML = host
+        ? `<div class="lifeset"><select id="timerSelect">${opts.join('').replace('value="off">', L.turnSeconds ? 'value="off">' : 'value="off" selected>')}</select>
+            <span class="muted">${L.turnSeconds ? 'per decision' : 'no time limit'}</span></div>
+           <p class="hint">If time runs out, the game chooses for you: your selected cards are crafted if you can afford them (otherwise you take 4 Veilstones), and other choices are skipped.</p>`
+        : `<div class="lifeset"><span class="val">${L.turnSeconds ? fmtTime(L.turnSeconds) : 'Off'}</span>${L.turnSeconds ? '<span class="muted">per decision</span>' : ''}</div>`;
+      const sel = $('#timerSelect');
+      if (sel) sel.onchange = () => { socket.emit('settings', { turnSeconds: sel.value === 'off' ? null : Number(sel.value) }); sel.blur(); };
+    }
     $('#lobbyHint').textContent = host
       ? (L.members.length < 2 ? 'Waiting for at least one more player to join…' : `Ready with ${L.members.length} players. Seats are shuffled when the game starts.`)
       : 'Waiting for the host to start the game…';
@@ -204,6 +228,7 @@
       <span class="phases">${PHASES.map(([k, n]) => `<span class="${phaseOn(G, me, k) ? 'on' : ''}">${n}</span>`).join('')}</span>
       <span class="chip">${G.direction === 1 ? 'Attacks go in seat order' : '⇄ Attacks reversed this round'}</span>
       <span class="chip">Fate Deck ${G.deckCount} · Discard ${G.discardCount}</span>
+      ${G.turnSeconds ? `<span class="chip">⏱ ${fmtTime(G.turnSeconds)} per decision</span>` : ''}
       ${G.extraDamage ? '<span class="chip warn">+7 damage to everyone each Attack</span>' : ''}
       ${G.noLifeGain ? '<span class="chip warn">No life gain this round</span>' : ''}
       <span class="spacer"></span>
@@ -231,6 +256,7 @@
     renderAction(G, me, pr);
     bindHand(G, me, pr);
     renderSide(G);
+    tickTimers();
   }
 
   // During Upkeep/Forge each player moves at their own pace: highlight your own stage.
@@ -249,10 +275,11 @@
   function statusOf(p, G) {
     if (!p.alive) return '<span class="status">☠ eliminated</span>';
     if (G.over) return '';
-    if (p.stage === 'upkeep') return '<span class="status waiting">upkeep…</span>';
+    const t = p.deadline ? ' ' + timerHTML(p.deadline) : '';
+    if (p.stage === 'upkeep') return `<span class="status waiting">upkeep…${t}</span>`;
     if (p.ready) return '<span class="status ready">✓ ready</span>';
-    if (p.stage === 'forge' && p.forge) return p.forge.committed ? '<span class="status ready">✓ ready</span>' : '<span class="status waiting">forging…</span>';
-    return p.waiting ? '<span class="status waiting">deciding…</span>' : '';
+    if (p.stage === 'forge' && p.forge) return p.forge.committed ? '<span class="status ready">✓ ready</span>' : `<span class="status waiting">forging…${t}</span>`;
+    return p.waiting ? `<span class="status waiting">deciding…${t}</span>` : '';
   }
   function nameOf(G, id) { const p = G.players.find((x) => x.id === id); return p ? esc(p.name) : '?'; }
 
@@ -382,7 +409,7 @@
       el.innerHTML = `<h2>${PHASES.find((x) => x[0] === G.phase) ? PHASES.find((x) => x[0] === G.phase)[1] : 'Game'}</h2><p class="sub">${msg}</p>${extra}`;
       return;
     }
-    const head = `<h2>${esc(pr.title)}</h2>${pr.text ? `<p class="sub">${fmt(pr.text)}</p>` : ''}`;
+    const head = `<h2>${esc(pr.title)} ${timerHTML(pr.deadline)}</h2>${pr.text ? `<p class="sub">${fmt(pr.text)}</p>` : ''}`;
     if (pr.ready) {
       const waiting = G.players.filter((p) => p.alive && p.id !== me.id && (p.waiting || p.stage === 'upkeep')).map((p) => esc(p.name));
       const what = pr.type === 'forge'
@@ -461,6 +488,9 @@
     ui.sel = sel;
     const keys = sel.map((u) => handCard(u).key);
     const emp = sel.map((u) => ui.empower[u] || 0);
+    // keep the server told what's selected, so the turn timer can craft it if time runs out
+    const draftKey = ui.promptId + ':' + JSON.stringify([sel, emp]);
+    if (ui.lastDraft !== draftKey) { ui.lastDraft = draftKey; socket.emit('forgeDraft', { cards: sel, empower: emp }); }
     const res = sel.length ? solve(Object.assign({ selection: keys, empower: emp }, ctx)) : null;
     const plan = res && res.ok ? res.plan : null;
 

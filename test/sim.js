@@ -6,6 +6,7 @@ const { BY_KEY } = require('../public/shared/cards.js');
 
 function mulberry32(a) { return function () { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
+const TIMER = !!process.env.TIMER;
 function runGame(seed, nPlayers) {
   return new Promise((resolve, reject) => {
     const rnd = mulberry32(seed);
@@ -18,9 +19,10 @@ function runGame(seed, nPlayers) {
       if (!game || game.over) return;
       for (const [pid, pe] of [...game.pending.entries()]) {
         const pr = pe.prompt;
+        if (TIMER && !pe.ready) { if (pe.skipDecided === undefined) pe.skipDecided = rnd() < 0.35; if (pe.skipDecided) continue; } // let the turn timer decide
         if (pe.ready) {
           // occasionally take a ready answer back, then answer again later
-          if (!pe.gate.done && rnd() < 0.05 && (stats.unready = (stats.unready || 0) + 1) < 400) { const e = game.unready(pid); if (e) return reject(new Error('unready failed: ' + e)); }
+          if (!game.p(pid).conceded && !pe.gate.done && rnd() < 0.05 && (stats.unready = (stats.unready || 0) + 1) < 400) { const e = game.unready(pid); if (e) return reject(new Error('unready failed: ' + e)); }
           continue;
         }
         const p = game.p(pid);
@@ -82,7 +84,7 @@ function runGame(seed, nPlayers) {
         }
       }
     };
-    game = new Game(seats, { onUpdate: () => setImmediate(act) }, rnd);
+    game = new Game(seats, { onUpdate: () => setImmediate(act) }, rnd, TIMER ? { turnSeconds: 0.005 } : {});
     const origLog = game.log.bind(game);
     game.log = (t) => { if (t.includes('engine error')) reject(new Error(t)); origLog(t); };
     game.start();

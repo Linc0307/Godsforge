@@ -30,7 +30,7 @@ const clean = (s, n) => String(s || '').replace(/[<>]/g, '').trim().slice(0, n);
 const STANDARD_LIFE = { 2: 30, 3: 25, 4: 20 };
 
 function makeRoom(hostId) {
-  const r = { code: newCode(), hostId, members: [], game: null, settings: { startLife: null }, lastActive: Date.now() };
+  const r = { code: newCode(), hostId, members: [], game: null, settings: { startLife: null, turnSeconds: null }, lastActive: Date.now() };
   rooms.set(r.code, r);
   return r;
 }
@@ -39,7 +39,7 @@ function lobbyView(room, me) {
     code: room.code, hostId: room.hostId, meId: me ? me.id : null,
     members: room.members.map((m) => ({ id: m.id, name: m.name, connected: m.sockets.size > 0 })),
     started: !!room.game,
-    startLife: room.settings.startLife, standardLife: STANDARD_LIFE[Math.min(4, Math.max(2, room.members.length))],
+    startLife: room.settings.startLife, turnSeconds: room.settings.turnSeconds, standardLife: STANDARD_LIFE[Math.min(4, Math.max(2, room.members.length))],
   };
 }
 function broadcast(room) {
@@ -55,7 +55,9 @@ function scheduleBroadcast(room) {
 }
 function startGame(room) {
   const seats = room.members.map((m) => ({ id: m.id, name: m.name }));
-  const game = new Game(seats, { onUpdate: () => { if (room.game === game) scheduleBroadcast(room); } }, Math.random, { startLife: room.settings.startLife });
+  if (room.game) room.game.stop();
+  const game = new Game(seats, { onUpdate: () => { if (room.game === game) scheduleBroadcast(room); } }, Math.random,
+    { startLife: room.settings.startLife, turnSeconds: room.settings.turnSeconds });
   room.game = game;
   game.start();
   scheduleBroadcast(room);
@@ -129,17 +131,32 @@ io.on('connection', (socket) => {
     scheduleBroadcast(room);
   });
 
-  socket.on('settings', ({ startLife } = {}) => {
+  socket.on('settings', (body = {}) => {
     const { room, member } = ctx();
     if (!room || room.hostId !== member.id) return fail('Only the host can change settings.');
     if (room.game && !room.game.over && room.game.phase !== 'error') return fail('Change settings between games.');
-    if (startLife === null) room.settings.startLife = null;
-    else {
-      const n = Math.round(Number(startLife));
-      if (!Number.isFinite(n) || n < 1 || n > 100) return fail('Starting life must be between 1 and 100.');
-      room.settings.startLife = n;
+    const has = (k) => Object.prototype.hasOwnProperty.call(body, k);
+    if (has('startLife')) {
+      if (body.startLife === null) room.settings.startLife = null;
+      else {
+        const n = Math.round(Number(body.startLife));
+        if (!Number.isFinite(n) || n < 1 || n > 100) return fail('Starting life must be between 1 and 100.');
+        room.settings.startLife = n;
+      }
+    }
+    if (has('turnSeconds')) {
+      // null = no timer; otherwise 30 s to 5 min in 15-second steps
+      const t = body.turnSeconds;
+      if (t === null) room.settings.turnSeconds = null;
+      else if (Number.isInteger(t) && t >= 30 && t <= 300 && t % 15 === 0) room.settings.turnSeconds = t;
+      else return fail('The turn timer must be between 0:30 and 5:00, in 15-second steps.');
     }
     scheduleBroadcast(room);
+  });
+
+  socket.on('forgeDraft', (draft) => {
+    const { room, member } = ctx();
+    if (room && room.game) room.game.forgeDraft(member.id, draft);
   });
 
   socket.on('start', () => {
@@ -155,6 +172,7 @@ io.on('connection', (socket) => {
     const { room, member } = ctx();
     if (!room || room.hostId !== member.id) return fail('Only the host can end the room.');
     rooms.delete(room.code);
+    if (room.game) room.game.stop();
     room.game = null;
     if (mode === 'new') {
       const r = makeRoom(room.hostId);

@@ -34,6 +34,9 @@ class Game {
     const custom = Number.isInteger(opts.startLife) && opts.startLife > 0;
     this.startLife = custom ? opts.startLife : START_LIFE[order.length];
     this.maxLife = Math.max(MAX_LIFE, this.startLife); // life cap is 30, or the starting life if that's higher
+    // Turn timer: seconds per decision, or null for no timer. When it runs out the game picks for the player.
+    this.turnSeconds = Number.isFinite(opts.turnSeconds) && opts.turnSeconds > 0 ? opts.turnSeconds : null;
+    this.stopped = false;
     this.players = order.map((s, i) => ({
       id: s.id, name: s.name, seat: i, color: COLORS[i], alive: true, life: this.startLife, veil: 0,
       hand: [], creations: [], diePenalty: 0, conceded: false, diedRound: null, stage: null,
@@ -123,9 +126,61 @@ class Game {
     if (p.conceded) return Promise.resolve(prompt.default);
     prompt.id = ++this.promptSeq;
     return new Promise((resolve) => {
-      this.pending.set(p.id, { prompt, validate, resolve });
+      const pe = { prompt, validate, resolve };
+      this.pending.set(p.id, pe);
+      this.armTimer(p.id, pe);
       this.update();
     });
+  }
+
+  // ---- turn timer
+  armTimer(pid, pe, ms) {
+    if (!this.turnSeconds || this.stopped) return;
+    if (ms == null) ms = this.turnSeconds * 1000;
+    clearTimeout(pe.timer);
+    pe.deadline = Date.now() + ms;
+    pe.timer = setTimeout(() => this.timeUp(pid, pe), ms);
+  }
+  timeUp(pid, pe) {
+    if (this.stopped || this.over || this.pending.get(pid) !== pe || (pe.gate && pe.ready)) return;
+    const p = this.p(pid);
+    const pr = pe.prompt;
+    let value = pr.default; let what = 'the default was chosen';
+    if (pr.type === 'pickCards') what = pr.cardsData ? `playing ${BY_KEY[pr.cardsData.find((c) => c.uid === value[0]).key].name}` : (value.length ? 'the default was chosen' : 'no cards chosen');
+    else if (pr.type === 'form') what = pr.info ? 'no empowers or sacrifices' : 'default attack choices';
+    else if (pr.type === 'pickCreations') what = value.length ? `picked ${pr.candidates.find((c) => c.uid === value[0]) ? BY_KEY[pr.candidates.find((c) => c.uid === value[0]).copyOf || pr.candidates.find((c) => c.uid === value[0]).key].name : 'the first option'}` : 'skipped';
+    else if (pr.type === 'choice') { const o = pr.options.find((x) => x.value === value); what = o ? `chose "${o.label}"` : what; }
+    else if (pr.type === 'thief') what = 'took nothing';
+    if (pr.type === 'forge') {
+      what = 'taking 4 Veilstones';
+      if (pe.draft) {
+        let r = null;
+        try { r = pe.validate(pe.draft); } catch (e) { r = null; }
+        if (r && !r.error && r.value && !r.value.pass) { value = r.value; what = 'crafting their selected ' + value.cards.map((c) => BY_KEY[c.key].name).join(' + '); }
+      }
+    }
+    this.log(`⏱ ${p.name} ran out of time on "${pe.prompt.title}" — ${what}.`);
+    if (pe.gate) {
+      pe.ready = true; pe.value = value;
+      if (pe.onReady) pe.onReady(true);
+      this.gateSubmit(pe.gate, pid, value);
+    } else {
+      this.pending.delete(pid);
+      pe.resolve(value);
+    }
+    this.update();
+  }
+  // The client keeps the server told what's selected in the Forge Roll, so time running out can craft it.
+  forgeDraft(playerId, draft) {
+    const pe = this.pending.get(playerId);
+    if (!pe || pe.prompt.type !== 'forge' || pe.ready) return;
+    const cards = Array.isArray(draft && draft.cards) ? draft.cards.slice(0, 12).map(String) : [];
+    const empower = Array.isArray(draft && draft.empower) ? draft.empower.slice(0, 12).map((x) => x | 0) : [];
+    pe.draft = cards.length ? { cards, empower } : null;
+  }
+  stop() {
+    this.stopped = true;
+    for (const pe of this.pending.values()) clearTimeout(pe.timer);
   }
   answer(playerId, promptId, ans) {
     const pe = this.pending.get(playerId);
@@ -141,6 +196,7 @@ class Game {
       this.update();
       return null;
     }
+    clearTimeout(pe.timer);
     this.pending.delete(playerId);
     pe.resolve(r.value);
     this.update();
@@ -158,7 +214,9 @@ class Game {
   gateAsk(g, p, prompt, validate, onReady) {
     if (p.conceded || !p.alive) { this.gateSubmit(g, p.id, prompt.default); return g.promise.then((m) => m.get(p.id)); }
     prompt.id = ++this.promptSeq;
-    this.pending.set(p.id, { prompt, validate, gate: g, ready: false, value: undefined, onReady });
+    const pe = { prompt, validate, gate: g, ready: false, value: undefined, onReady };
+    this.pending.set(p.id, pe);
+    this.armTimer(p.id, pe);
     this.update();
     return g.promise.then((m) => m.get(p.id));
   }
@@ -167,7 +225,7 @@ class Game {
     g.answers.set(pid, value);
     if (g.answers.size >= g.members.size) {
       g.done = true;
-      for (const id of g.members) { const pe = this.pending.get(id); if (pe && pe.gate === g) this.pending.delete(id); }
+      for (const id of g.members) { const pe = this.pending.get(id); if (pe && pe.gate === g) { clearTimeout(pe.timer); this.pending.delete(id); } }
       g.release(g.answers);
     }
   }
@@ -178,6 +236,11 @@ class Game {
     pe.ready = false; pe.value = undefined;
     pe.gate.answers.delete(playerId);
     if (pe.onReady) pe.onReady(false);
+    // Unreadying keeps your remaining time, but always leaves at least 15 seconds to choose again.
+    if (this.turnSeconds) {
+      const floor = Math.min(15000, this.turnSeconds * 1000);
+      this.armTimer(playerId, pe, Math.max(floor, (pe.deadline || 0) - Date.now()));
+    }
     this.update();
     return null;
   }
@@ -558,6 +621,7 @@ class Game {
     const spells = (p) => R.spells[p.id] || [];
     const offense = {}; // pid -> values
     const sacrificed = new Set(); // card uids sacrificed this phase
+    const swordSacs = new Set();
 
     // Step A: offensive choices (made before anyone knows the damage coming at them)
     const offFields = {};
@@ -581,7 +645,7 @@ class Game {
     for (const p of alive) {
       const o = offense[p.id];
       for (const s of spells(p)) if (s.card.key === 'divine_wrath' && o['wrath_' + s.card.uid]) { p.veil -= 3; this.log(`${p.name} pays 3 Veilstones: Divine Wrath hits all opponents.`); }
-      for (const c of p.creations) if (o['swordsac_' + c.uid]) { sacrificed.add(c.uid); this.log(`${p.name} sacrifices ${cname(c)} for +6 attack.`); }
+      for (const c of p.creations) if (o['swordsac_' + c.uid]) { sacrificed.add(c.uid); swordSacs.add(c.uid); this.log(`${p.name} sacrifices ${cname(c)} for +6 attack.`); }
     }
     // Mischievous Imp steals happen before the attack (lowest life first)
     for (const p of this.byLowestLife(alive)) {
@@ -672,18 +736,23 @@ class Game {
 
     // Resolve everything simultaneously
     const results = [];
-    const sacNow = []; // [owner, card]
+    const sacLogged = new Set(swordSacs); // sacrifices already written to the log
     for (const p of alive) {
       const d = defense[p.id] || {};
       let gen = 0, air = 0;
+      const paid = []; let paidTotal = 0;
       for (const c of p.creations) {
         const k = eff(c);
         if (typeof BY_KEY[k].prevent === 'number') gen += BY_KEY[k].prevent;
-        if (d['emp_' + c.uid]) { const [cost, amt] = PREVENT_EMPOWER[k]; p.veil -= cost; if (k === 'airship') air += amt; else gen += amt; }
-        if (d['sac_' + c.uid]) { gen += SAC_PREVENT[k]; sacrificed.add(c.uid); }
-        if (d['harp_' + c.uid]) { p.veil -= 3; gains[p.id].push({ n: 6, why: cname(c) }); }
-        if (d['regen_' + c.uid]) { p.veil -= 1; gains[p.id].push({ n: 2, why: cname(c) + ' (empowered)' }); }
+        if (d['emp_' + c.uid]) {
+          const [cost, amt] = PREVENT_EMPOWER[k]; p.veil -= cost; if (k === 'airship') air += amt; else gen += amt;
+          paid.push(`${V(cost)} on ${cname(c)} for +${amt} prevention${k === 'airship' ? ' (not against Spells)' : ''}`); paidTotal += cost;
+        }
+        if (d['sac_' + c.uid]) { gen += SAC_PREVENT[k]; sacrificed.add(c.uid); sacLogged.add(c.uid); this.log(`${p.name} sacrifices ${cname(c)} for +${SAC_PREVENT[k]} prevention.`); }
+        if (d['harp_' + c.uid]) { p.veil -= 3; gains[p.id].push({ n: 6, why: cname(c) }); paid.push(`3 Veilstones on ${cname(c)} for +6 life`); paidTotal += 3; }
+        if (d['regen_' + c.uid]) { p.veil -= 1; gains[p.id].push({ n: 2, why: cname(c) + ' (empowered)' }); paid.push(`1 Veilstone on ${cname(c)} for +2 life`); paidTotal += 1; }
       }
+      if (paid.length) this.log(`${p.name} pays ${V(paidTotal)}: ${paid.join('; ')}${R.noLifeGain && paid.some((x) => x.endsWith('life')) ? ' (life gain is blocked this round)' : ''}.`);
       for (const s of spells(p)) if (typeof BY_KEY[s.card.key].prevent === 'number') gen += BY_KEY[s.card.key].prevent;
       const list = inc[p.id];
       const cre = sum(list, (x) => !x.unpreventable && x.kind === 'creation');
@@ -700,7 +769,7 @@ class Game {
       let life = Math.min(this.maxLife, p.life - r.taken + r.gain);
       if (life < 1) {
         const heart = p.creations.find((c) => eff(c) === 'heart_of_the_forge' && !sacrificed.has(c.uid));
-        if (heart) { sacrificed.add(heart.uid); life = 1; r.heart = true; }
+        if (heart) { sacrificed.add(heart.uid); sacLogged.add(heart.uid); life = 1; r.heart = true; }
       }
       p.life = life; r.after = life;
       const bits = [`${r.incoming} incoming`];
@@ -711,7 +780,7 @@ class Game {
       this.log(`${p.name}: ${bits.join(', ')} → ${r.before} → ${life} life${r.heart ? ' (Heart of the Forge sacrificed — stays at 1)' : ''}.`);
     }
     // discard sacrificed creations
-    for (const p of alive) for (const c of p.creations.slice()) if (sacrificed.has(c.uid)) { this.removeCreation(c); this.toDiscard(c); this.log(`${p.name}'s ${cname(c)} is sacrificed.`); }
+    for (const p of alive) for (const c of p.creations.slice()) if (sacrificed.has(c.uid)) { this.removeCreation(c); this.toDiscard(c); if (!sacLogged.has(c.uid)) this.log(`${p.name}'s ${cname(c)} is sacrificed.`); }
     // Earthquake: the player targeting the caster rolls one fewer die next Forge Roll
     for (const p of alive) for (const s of spells(p)) if (s.card.key === 'earthquake') {
       const q = this.targeter(p);
@@ -820,7 +889,7 @@ class Game {
     const pe = this.pending.get(playerId);
     if (pe && pe.gate) {
       if (!pe.ready) { pe.ready = true; pe.value = pe.prompt.default; if (pe.onReady) pe.onReady(true); this.gateSubmit(pe.gate, playerId, pe.prompt.default); }
-    } else if (pe) { this.pending.delete(playerId); pe.resolve(pe.prompt.default); }
+    } else if (pe) { clearTimeout(pe.timer); this.pending.delete(playerId); pe.resolve(pe.prompt.default); }
     this.update();
   }
 
@@ -839,14 +908,14 @@ class Game {
     const pe = this.pending.get(playerId);
     let prompt = null; let commit = null;
     if (pe) {
-      prompt = Object.assign({}, pe.prompt, { ready: !!pe.ready });
+      prompt = Object.assign({}, pe.prompt, { ready: !!pe.ready, deadline: pe.deadline || null });
       if (pe.ready && pe.prompt.type === 'forge') commit = pe.value.pass ? 'pass' : pe.value.cards.map((c) => BY_KEY[c.key].name).join(' + ');
     }
     return {
       phase: this.phase, round: this.round, direction: this.R.direction, extraDamage: this.extraDamageActive(),
       deckCount: this.deck.length, discardCount: this.discard.length, over: this.over, winners: this.winners,
       log: this.logLines.slice(-150), lastAttack: this.lastAttack, noLifeGain: this.R.noLifeGain,
-      startLife: this.startLife, maxLife: this.maxLife,
+      startLife: this.startLife, maxLife: this.maxLife, turnSeconds: this.turnSeconds, serverNow: Date.now(),
       players: this.players.map((p) => {
         const q = this.pending.get(p.id);
         return {
@@ -857,6 +926,7 @@ class Game {
           forge: this.R.forge[p.id] ? { dice: this.R.forge[p.id].dice, rerolls: this.R.forge[p.id].rerolls, committed: this.R.forge[p.id].committed } : null,
           waiting: !!q && !q.ready,
           ready: !!q && !!q.ready,
+          deadline: q && !q.ready && q.deadline ? q.deadline : null,
           target: p.alive && this.alive().length > 1 ? this.target(p).id : null,
         };
       }),
